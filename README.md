@@ -117,7 +117,7 @@ cargo build --locked --release
 
 构建时会把运行库复制到 `target/release/runtime/win-x64/`。如需便携包，在 PowerShell 7 中运行 `./scripts/package-windows.ps1`，压缩包会生成在 `target/` 下。
 
-GitHub Actions 在推送到 `main`、推送 `v*` 标签、向 `main` 提交拉取请求或手动触发时，在 Windows x64、macOS 和 Linux 上编译并链接应用，测试内置 OCR 模型。目前仅为 Windows x64 生成便携包。
+GitHub Actions 在推送到 `main`、推送 `v*` 标签、向 `main` 提交拉取请求或手动触发时，在 Windows x64、macOS 和 Linux 上编译并链接应用，测试内置 OCR 模型。macOS 在 Intel 运行器上测试，并额外为 Apple Silicon 交叉编译。目前仅为 Windows x64 生成便携包。
 
 <details>
 <summary>运行测试</summary>

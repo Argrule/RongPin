@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -72,3 +72,14 @@ jobs:
         run: cargo build --locked --release --workspace
       - name: Test the bundled OCR models
         run: cargo test --locked --release -p rongpin-ocr
+      - name: Build and link the Apple Silicon application
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin
+          # The verified macOS wheel contains one universal2 library for both CPUs.
+          lipo runtime/macos-x64/libonnxruntime.dylib -verify_arch x86_64 arm64
+          mkdir -p runtime/macos-arm64
+          cp runtime/macos-x64/libonnxruntime.dylib runtime/macos-arm64/
+          cargo build --locked --release --workspace --target aarch64-apple-darwin
+          lipo target/release/RongPin -verify_arch x86_64
+          lipo target/aarch64-apple-darwin/release/RongPin -verify_arch arm64
