@@ -15,11 +15,14 @@
         user-select: none;
         overflow: hidden;
         cursor: move;
-        background: #f3f4f5;
+        background: transparent;
         font:
           13px 'Segoe UI',
           'Microsoft YaHei UI',
           sans-serif;
+      }
+      img[hidden] {
+        display: none;
       }
       img {
         display: block;
@@ -105,7 +108,7 @@
     </style>
   </head>
   <body>
-    <img id="picture" draggable="false" alt="贴图" />
+    <img id="picture" draggable="false" alt="" hidden />
     <div id="selection"></div>
     <div id="busy" hidden></div>
     <output></output>

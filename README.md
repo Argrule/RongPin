@@ -1,4 +1,4 @@
-# RongPin 0.2.1
+# RongPin 0.2.2
 
 轻量托盘截图工具。启动后不打开首页。左键单击托盘图标开始截图，右键打开功能菜单和快捷键设置。如果 Windows 把图标收起，请在任务栏通知区的小箭头中找橙色取景框图标。
 
@@ -45,6 +45,7 @@ cargo build --locked --release
 cargo test --locked --release --workspace
 cargo clippy --locked --release --workspace --all-targets -- -D warnings
 node tests/pin.cjs
+node tests/presentation.cjs
 ```
 
 构建产物在 `target/release/`，包括程序和相邻的 runtime 目录。Node 仅用于执行交互回归测试。启动 `cargo run --release --features pin-demo` 可使用内置测试图验证编辑器、P 贴图和 O 取字，开始前先退出同版本托盘程序。该功能默认关闭。额外执行 `cargo test --release --workspace -- --include-ignored` 会短暂录制桌面左上角 81 × 65 像素并验证两种编码，随后删除测试视频。

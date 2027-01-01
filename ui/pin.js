@@ -111,11 +111,20 @@ function copyText() {
   if (str) send('copyText', { text: str })
   else if (!pending) tip('未选中文字')
 }
-window.receive = (v) => {
+window.receive = async (v) => {
   if (v.src) {
     chooseAll = v.selectAll
-    pic.onload = paint
-    pic.src = v.src
+    try {
+      await window.prepareImage(pic, v.src)
+    } catch {
+      send('decodeError')
+      return
+    }
+    pic.hidden = false
+    paint()
+    window.afterFrame(() => send('display', { frame: v.frame }))
+  } else if (v.shown) {
+    window.afterFrame(() => send('painted'), 400)
   } else if (v.lines || v.error) {
     clearTimeout(wait)
     busy.hidden = true

@@ -116,62 +116,59 @@ function arrange() {
 onresize = () => {
   if (!$('editor').hidden && img) arrange()
 }
-function screen(v) {
+let currentFrame = null
+function reveal(v) {
+  window.afterFrame(() => {
+    if (currentFrame === v.frame) send('display', { frame: v.frame })
+  })
+}
+async function screen(v) {
   const source = new Image()
-  source.onload = () => {
-    page('editor')
-    img = source
-    mode = v.kind || 'capture'
-    file = v.type === 'image'
-    hover = box = drag = draft = writing = null
-    marks = []
-    redo = []
-    tool = ''
-    pending = null
+  try {
+    await window.prepareImage(source, v.src)
+  } catch {
+    if (currentFrame === v.frame) send('cancel')
+    return
+  }
+  if (currentFrame !== v.frame) return
+  page('editor')
+  img = source
+  mode = v.kind || 'capture'
+  file = v.type === 'image'
+  hover = box = drag = draft = writing = null
+  marks = []
+  redo = []
+  tool = ''
+  pending = null
 
-    windows = (v.windows || []).map((r) => {
-      let x = r.x - v.area.x,
-        y = r.y - v.area.y
-      return rect(
-        { x: Math.max(0, x), y: Math.max(0, y) },
-        { x: Math.min(img.width, x + r.w), y: Math.min(img.height, y + r.h) },
-      )
-    })
-    // Start with the same highlight as the first pointer event.
-    if (!file && mode !== 'full' && v.cursor) hover = hit(v.cursor)
-    tools.replaceChildren()
-    opts.replaceChildren()
-    label.hidden = true
-    $('loupe').style.display = 'none'
-    $('help').textContent =
-      {
-        ocr: '框选后直接贴图取字 · Ctrl + C 复制',
-        scroll: '框选滚动区域，避开固定栏',
-        record: '框选录制区域',
-      }[mode] || '拖动框选 · 单击窗口 · Ctrl + A 全屏 · C 取色 · Esc 取消'
-    if (file || mode === 'full') {
-      box = whole()
-      $('help').textContent = ''
-      toolbar()
-    }
-    if (file && img.height > img.width * 2) tip('滚轮缩放 · 按住 Alt 拖动查看长图')
-    arrange()
-    // Drawing into the canvas is synchronous, compositing its pixels isn't.
-    // A hidden host may suspend animation frames, so don't depend on them alone.
-    let sent = false
-    const reveal = () => {
-      if (sent || img !== source) return
-      sent = true
-      send('display')
-    }
-    requestAnimationFrame(() => requestAnimationFrame(reveal))
-    setTimeout(reveal, 50)
+  windows = (v.windows || []).map((r) => {
+    let x = r.x - v.area.x,
+      y = r.y - v.area.y
+    return rect(
+      { x: Math.max(0, x), y: Math.max(0, y) },
+      { x: Math.min(img.width, x + r.w), y: Math.min(img.height, y + r.h) },
+    )
+  })
+  // Start with the same highlight as the first pointer event.
+  if (!file && mode !== 'full' && v.cursor) hover = hit(v.cursor)
+  tools.replaceChildren()
+  opts.replaceChildren()
+  label.hidden = true
+  $('loupe').style.display = 'none'
+  $('help').textContent =
+    {
+      ocr: '框选后直接贴图取字 · Ctrl + C 复制',
+      scroll: '框选滚动区域，避开固定栏',
+      record: '框选录制区域',
+    }[mode] || '拖动框选 · 单击窗口 · Ctrl + A 全屏 · C 取色 · Esc 取消'
+  if (file || mode === 'full') {
+    box = whole()
+    $('help').textContent = ''
+    toolbar()
   }
-  source.onerror = () => {
-    send('cancel')
-    tip('无法读取图片')
-  }
-  source.src = v.src
+  if (file && img.height > img.width * 2) tip('滚轮缩放 · 按住 Alt 拖动查看长图')
+  arrange()
+  reveal(v)
 }
 function paint(c, m) {
   const { a, b, type, color, size } = m
@@ -448,10 +445,14 @@ function cancel() {
 function output(cmd) {
   if (pending || !box) return
   try {
-    pending = extract()
-    send(cmd, { src: pending, area: (cmd === 'pin' || cmd === 'pickText') && !file ? box : null })
+    const src = extract()
+    pending = cmd
+    const pin = cmd === 'pin' || cmd === 'pickText'
+    if (pin) hideTools()
+    send(cmd, { src, area: pin && !file ? box : null })
   } catch (e) {
     pending = null
+    positionTools()
     tip(e.message)
   }
 }
@@ -502,7 +503,7 @@ function constrainImage() {
   view.y = h < cv.height ? (cv.height - h) / 2 : clamp(view.y, cv.height - h, 0)
 }
 cv.onwheel = (e) => {
-  if (!file || drag || writing || !img) return
+  if (!file || pending || drag || writing || !img) return
   e.preventDefault()
   const min = Math.min((cv.width - 70) / img.width, (cv.height - 180) / img.height, 2)
   const x = e.clientX * devicePixelRatio,
@@ -649,6 +650,7 @@ cv.oncontextmenu = (e) => {
   escapeEditor()
 }
 function escapeEditor() {
+  if (pending === 'pin' || pending === 'pickText') return send('cancel')
   if (drag) {
     drag = null
     draft = null
@@ -710,6 +712,7 @@ onkeydown = (e) => {
     escapeEditor()
     return
   }
+  if (pending) return
   if (writing) {
     if (k === 'enter' && !e.shiftKey) {
       e.preventDefault()
@@ -753,6 +756,7 @@ onkeydown = (e) => {
   }
 }
 window.receive = (v) => {
+  if (v.frame != null) currentFrame = v.frame
   switch (v.type) {
     case 'bind':
     case 'notice':
@@ -760,8 +764,10 @@ window.receive = (v) => {
       listen = v.type === 'bind' ? v.i : -1
       $('prompt').textContent = listen >= 0 ? v.label + '  ·  ' + v.key : v.text
       $('hint').textContent = listen >= 0 ? '按下新组合键，Esc 取消' : ''
+      reveal(v)
       break
     case 'reset':
+      currentFrame = null
       page('')
       img = box = pending = writing = drag = null
       cv.width = cv.height = 1
@@ -779,12 +785,14 @@ window.receive = (v) => {
         v.kind === 'scroll' ? '请缓慢向下滚动，保留重叠区域' : v.kind.toUpperCase() + '   00:00'
       img = null
       cv.width = cv.height = 1
+      reveal(v)
       break
     case 'progress':
       $('progress').textContent = v.text
       break
     case 'error':
     case 'tip':
+      if (pending) positionTools()
       pending = null
       tip(v.text)
       break

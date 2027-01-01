@@ -32,7 +32,14 @@ use tao::{
 #[cfg(windows)]
 use windows::{
     core::w,
-    Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
+    Win32::{
+        Foundation::HWND,
+        Graphics::Dwm::{
+            DwmFlush, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED,
+            DWMWINDOWATTRIBUTE,
+        },
+        UI::WindowsAndMessaging::*,
+    },
 };
 use wry::{WebContext, WebView, WebViewBuilder};
 
@@ -64,9 +71,25 @@ fn icon() -> image::RgbaImage {
         .into_rgba8()
 }
 
+#[cfg(windows)]
+fn set_dwm_flag(win: &Window, attribute: DWMWINDOWATTRIBUTE, enabled: bool) -> bool {
+    let value = i32::from(enabled);
+    unsafe {
+        DwmSetWindowAttribute(
+            HWND(win.hwnd() as _),
+            attribute,
+            (&value as *const i32).cast(),
+            std::mem::size_of_val(&value) as u32,
+        )
+        .is_ok()
+    }
+}
+
 struct View {
     web: WebView,
     win: Window,
+    frame: u64,
+    awaiting_frame: bool,
 }
 impl View {
     fn new(target: &Target, proxy: &Proxy, context: &mut WebContext, pin: bool) -> Result<Self> {
@@ -76,8 +99,8 @@ impl View {
         #[cfg(windows)]
         let builder = builder
             .with_skip_taskbar(true)
-            .with_undecorated_shadow(pin)
-            .with_transparent(!pin);
+            .with_undecorated_shadow(false)
+            .with_transparent(true);
         let win = builder
             .with_title(if pin {
                 "RongPin · 贴图"
@@ -91,21 +114,7 @@ impl View {
             .with_window_icon(Some(Icon::from_rgba(img.into_raw(), w, h)?))
             .build(target)?;
         #[cfg(windows)]
-        if !pin {
-            // Avoid animating the full-screen overlay from its previous bounds.
-            use windows::Win32::Graphics::Dwm::{
-                DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
-            };
-            let disabled = 1i32;
-            unsafe {
-                let _ = DwmSetWindowAttribute(
-                    HWND(win.hwnd() as _),
-                    DWMWA_TRANSITIONS_FORCEDISABLED,
-                    (&disabled as *const i32).cast(),
-                    4,
-                );
-            }
-        }
+        set_dwm_flag(&win, DWMWA_TRANSITIONS_FORCEDISABLED, true);
         let id = win.id();
         let p = proxy.clone();
         let html = if pin {
@@ -119,8 +128,9 @@ impl View {
         #[cfg(windows)]
         let builder = builder
             .with_browser_accelerator_keys(false)
-            .with_transparent(!pin);
+            .with_transparent(true);
         let builder = builder
+            .with_initialization_script(include_str!("../ui/presentation.js"))
             .with_hotkeys_zoom(false)
             .with_devtools(false)
             .with_navigation_handler(|url| {
@@ -140,20 +150,52 @@ impl View {
             use wry::WebViewBuilderExtUnix;
             builder.build_gtk(win.default_vbox().context("GTK 容器不可用")?)?
         };
-        Ok(Self { web, win })
+        Ok(Self {
+            web,
+            win,
+            frame: 0,
+            awaiting_frame: false,
+        })
     }
     fn send(&self, v: Value) {
         let _ = self.web.evaluate_script(&format!("window.receive({v})"));
     }
-    fn show(&self) {
+    // Require a matching first-frame acknowledgement for every presentation.
+    // The same host is reused for capture, settings, notifications and recording.
+    fn present(&mut self, mut data: Value) {
+        // A reused WebView can retain its last GPU surface while hidden. Let
+        // it render at the new bounds without exposing the previous screenshot.
+        #[cfg(windows)]
+        if self.frame > 0 && !self.win.is_visible() && set_dwm_flag(&self.win, DWMWA_CLOAK, true) {
+            self.win.set_visible(true);
+        }
+        self.frame += 1;
+        self.awaiting_frame = true;
+        data["frame"] = json!(self.frame);
+        self.send(data);
+    }
+    fn conceal(&mut self) {
+        self.awaiting_frame = false;
+        self.win.set_visible(false);
+    }
+    fn reveal(&mut self, message: &Value) -> bool {
+        if !self.awaiting_frame || message["frame"].as_u64() != Some(self.frame) {
+            return false;
+        }
+        self.awaiting_frame = false;
         self.win.set_minimized(false);
         self.win.set_visible(true);
         #[cfg(windows)]
         unsafe {
+            if self.frame > 1 {
+                let _ = DwmFlush();
+                set_dwm_flag(&self.win, DWMWA_CLOAK, false);
+            }
             let _ = SetForegroundWindow(HWND(self.win.hwnd() as _));
         }
         self.win.set_focus();
         let _ = self.web.focus();
+        true
     }
     fn place(&self, a: Area) {
         self.win.set_outer_position(PhysicalPosition::new(a.x, a.y));
@@ -172,6 +214,7 @@ struct Pin {
 struct App {
     view: View,
     pins: HashMap<WindowId, Pin>,
+    handoff: Option<WindowId>,
     ctx: WebContext,
     proxy: Proxy,
     keys: keys::Keys,
@@ -196,7 +239,10 @@ impl App {
     }
     fn hide(&mut self) {
         self.mode = "idle";
-        self.view.win.set_visible(false);
+        self.view.conceal();
+        if let Some(id) = self.handoff.take() {
+            self.pins.remove(&id);
+        }
         self.view.win.set_content_protection(false);
         self.view.win.set_always_on_top(false);
         self.view.send(json!({"type":"reset"}));
@@ -233,8 +279,7 @@ impl App {
         self.view.place(Area { x, y, w, h });
         self.mode = if bind { "bind" } else { "notice" };
         win.set_always_on_top(true);
-        self.view.send(v);
-        self.view.show();
+        self.view.present(v);
         self.timeout += 1;
         let seq = self.timeout;
         let proxy = self.proxy.clone();
@@ -276,8 +321,8 @@ impl App {
             self.screen = capture::desktop();
         }
         self.mode = "editor";
+        self.view.conceal();
         let win = &self.view.win;
-        win.set_visible(false);
         win.set_content_protection(false);
         #[cfg(windows)]
         win.set_undecorated_shadow(false);
@@ -286,7 +331,7 @@ impl App {
         if let Ok(pos) = win.cursor_position() {
             data["cursor"] = json!({"x":pos.x-self.screen.x as f64,"y":pos.y-self.screen.y as f64});
         }
-        self.view.send(data);
+        self.view.present(data);
     }
     fn pin(
         &mut self,
@@ -323,6 +368,9 @@ impl App {
             h: height,
         });
         self.serial += 1;
+        if self.mode == "editor" {
+            self.handoff = Some(view.win.id());
+        }
         self.pins.insert(
             view.win.id(),
             Pin {
@@ -337,6 +385,13 @@ impl App {
         );
         Ok(())
     }
+    fn remove_pin(&mut self, id: WindowId) {
+        self.pins.remove(&id);
+        if self.handoff == Some(id) {
+            self.handoff = None;
+            self.hide();
+        }
+    }
     fn pin_command(&mut self, id: WindowId, cmd: &str, v: &Value) -> Result<()> {
         let Some(p) = self.pins.get_mut(&id) else {
             return Ok(());
@@ -344,8 +399,7 @@ impl App {
         match cmd {
             "ready" => {
                 p.view
-                    .send(json!({"src":p.src.as_str(),"selectAll":p.select_all}));
-                p.view.show();
+                    .present(json!({"src":p.src.as_str(),"selectAll":p.select_all}));
                 self.worker
                     .send(ocr::Job {
                         id,
@@ -354,9 +408,29 @@ impl App {
                     })
                     .map_err(|_| anyhow::anyhow!("识别线程已停止"))?;
             }
-            "close" => {
-                self.pins.remove(&id);
+            "display" => {
+                if p.view.reveal(v) && self.handoff == Some(id) {
+                    // Keep the frozen selection underneath until the visible
+                    // WebView has had a chance to submit its first frame.
+                    p.view.send(json!({"shown":true}));
+                }
             }
+            "painted" if self.handoff == Some(id) => {
+                self.handoff = None;
+                #[cfg(windows)]
+                unsafe {
+                    let _ = DwmFlush();
+                }
+                self.hide();
+            }
+            "decodeError" => {
+                self.pins.remove(&id);
+                if self.handoff == Some(id) {
+                    self.handoff = None;
+                }
+                anyhow::bail!("贴图加载失败，请重试");
+            }
+            "close" => self.remove_pin(id),
             "drag" => {
                 let _ = p.view.win.drag_window();
             }
@@ -402,8 +476,8 @@ impl App {
                 "录制需要 ffmpeg.exe，请放在程序旁边"
             );
         }
+        self.view.conceal();
         let win = &self.view.win;
-        win.set_visible(false);
         self.mode = "session";
         win.set_content_protection(true);
         let s = win.scale_factor();
@@ -423,8 +497,7 @@ impl App {
             w,
             h,
         });
-        self.view.send(json!({"type":"session","kind":kind}));
-        self.view.show();
+        self.view.present(json!({"type":"session","kind":kind}));
         let (tx, rx) = mpsc::channel();
         self.stop = Some(tx);
         let p = self.proxy.clone();
@@ -535,6 +608,12 @@ impl App {
             }
             return Ok(());
         }
+        if cmd == "display" {
+            if id == Some(self.view.win.id()) {
+                self.view.reveal(&v);
+            }
+            return Ok(());
+        }
         if self.mode == "notice" && cmd != "cancel" {
             self.hide();
         }
@@ -613,7 +692,12 @@ impl App {
                     *flow = ControlFlow::Exit;
                 }
             }
-            "closePins" => self.pins.clear(),
+            "closePins" => {
+                if self.handoff.is_some() {
+                    self.hide();
+                }
+                self.pins.clear();
+            }
             "clear" => {
                 self.history.clear();
                 self.tray.history(&self.history)?;
@@ -626,11 +710,6 @@ impl App {
                     Duration::from_secs(self.tray.delay)
                 };
                 self.start(cmd.to_owned(), delay)
-            }
-            "display" => {
-                if self.mode == "editor" {
-                    self.view.show();
-                }
             }
             "open" | "openPin" => {
                 if let Some(uri) = media::open()? {
@@ -663,7 +742,9 @@ impl App {
                     self.view.send(json!({"type":"abort"}));
                     return Ok(());
                 }
-                self.hide();
+                if self.handoff.is_none() {
+                    self.hide();
+                }
                 self.history.retain(|s| s != src());
                 self.history.insert(0, src().to_string());
                 self.history.truncate(5);
@@ -729,6 +810,7 @@ fn run() -> Result<()> {
         timeout: 0,
         keys,
         pins: HashMap::new(),
+        handoff: None,
 
         proxy,
         mode: "init",
@@ -751,7 +833,7 @@ fn run() -> Result<()> {
                         app.hide();
                     }
                 } else {
-                    app.pins.remove(&window_id);
+                    app.remove_pin(window_id);
                 }
             }
             Event::UserEvent(msg) => {
