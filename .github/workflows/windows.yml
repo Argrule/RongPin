@@ -1,4 +1,4 @@
-name: Windows x64
+name: Desktop builds
 
 on:
   push:
@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -62,8 +62,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libdbus-1-dev libxcb1-dev libxrandr-dev
-      - name: Check the native desktop application
-        run: |
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
-          cargo check --locked --workspace
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev \
+            libdbus-1-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev libxrandr-dev
+      - name: Install the project Rust toolchain
+        run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal
+      - name: Prepare and verify ONNX Runtime
+        run: python3 scripts/runtime.py
+      - name: Build and link the native desktop application
+        run: cargo build --locked --release --workspace
+      - name: Test the bundled OCR models
+        run: cargo test --locked --release -p rongpin-ocr
