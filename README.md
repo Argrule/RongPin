@@ -134,7 +134,7 @@ cargo clippy --locked --release --workspace --all-targets -- -D warnings
 <details>
 <summary>macOS 和 Linux 构建说明（实验性）</summary>
 
-这两个平台的完整桌面应用尚未经过实机验证。请在目标系统上先运行 `python3 scripts/runtime.py` 准备对应架构的 ONNX Runtime，再执行 `cargo build --locked --release`。窗口和绘制分别使用 Tao 和 tiny-skia，macOS 与 Linux 使用 softbuffer 显示图像。Linux 需要 GTK 3、AppIndicator 和中文字体。自动探测窗口、贴图透明度和录制时隐藏控制条目前仅在 Windows 上实现。
+这两个平台的完整桌面应用尚未经过实机验证。请在目标系统上先运行 `python3 scripts/runtime.py` 准备对应架构的 ONNX Runtime，再执行 `cargo build --locked --release`。macOS 13 及以上使用 1.23.2，已有旧运行库的用户请重新执行脚本。Linux 使用 1.22.0。窗口和绘制分别使用 Tao 和 tiny-skia，macOS 与 Linux 使用 softbuffer 显示图像。Linux 需要 GTK 3、AppIndicator 和中文字体。自动探测窗口、贴图透明度和录制时隐藏控制条目前仅在 Windows 上实现。
 
 </details>
 

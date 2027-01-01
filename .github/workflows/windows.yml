@@ -70,16 +70,29 @@ jobs:
         run: python3 scripts/runtime.py
       - name: Build and link the native desktop application
         run: cargo build --locked --release --workspace
-      - name: Test the bundled OCR models
-        run: cargo test --locked --release -p rongpin-ocr
-      - name: Build and link the Apple Silicon application
+      - name: Verify the native Mac build
         if: runner.os == 'macOS'
         run: |
-          rustup target add aarch64-apple-darwin
-          # The verified macOS wheel contains one universal2 library for both CPUs.
-          lipo runtime/macos-x64/libonnxruntime.dylib -verify_arch x86_64 arm64
-          mkdir -p runtime/macos-arm64
-          cp runtime/macos-x64/libonnxruntime.dylib runtime/macos-arm64/
-          cargo build --locked --release --workspace --target aarch64-apple-darwin
+          lipo runtime/macos-x64/libonnxruntime.dylib -verify_arch x86_64
           lipo target/release/RongPin -verify_arch x86_64
+      - name: Test the bundled OCR models
+        run: cargo test --locked --release -p rongpin-ocr
+
+  apple-silicon:
+    name: Cross-compile for Apple Silicon
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the Apple Silicon toolchain
+        run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --target aarch64-apple-darwin
+      - name: Prepare and verify the ARM64 runtime
+        run: |
+          python3 scripts/runtime.py macos-arm64
+          lipo runtime/macos-arm64/libonnxruntime.dylib -verify_arch arm64
+      - name: Build and link the Apple Silicon application
+        run: |
+          cargo build --locked --release --workspace --target aarch64-apple-darwin
           lipo target/aarch64-apple-darwin/release/RongPin -verify_arch arm64

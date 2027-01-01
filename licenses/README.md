@@ -12,7 +12,7 @@ RongPin uses the Chinese PP-OCRv4 detection and recognition models from [PaddleO
 
 ## ONNX Runtime
 
-The Windows x64 CPU libraries were extracted unchanged from [Microsoft ONNX Runtime 1.22.0](https://pypi.org/project/onnxruntime/1.22.0/). See the [MIT license](onnxruntime-LICENSE) and [third-party notices](onnxruntime-ThirdPartyNotices.txt). Rust integration uses [ort 2.0.0-rc.10](https://docs.rs/ort/2.0.0-rc.10/ort/).
+The Windows x64 CPU libraries were extracted unchanged from [Microsoft ONNX Runtime 1.22.0](https://pypi.org/project/onnxruntime/1.22.0/). See the [MIT license](onnxruntime-LICENSE) and [third-party notices](onnxruntime-ThirdPartyNotices.txt). The macOS build helper extracts the native library from the architecture-specific [ONNX Runtime 1.23.2 wheels](https://pypi.org/project/onnxruntime/1.23.2/). Archive hashes are pinned in [scripts/runtime.py](../scripts/runtime.py). Rust integration uses [ort 2.0.0-rc.10](https://docs.rs/ort/2.0.0-rc.10/ort/).
 
 | File | SHA-256 |
 | --- | --- |

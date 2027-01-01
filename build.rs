@@ -22,7 +22,7 @@ fn main() {
         }
     } else {
         println!(
-            "cargo:warning=Place ONNX Runtime 1.22 in {}",
+            "cargo:warning=Run python3 scripts/runtime.py {folder} to prepare ONNX Runtime in {}",
             runtime.display()
         );
     }
