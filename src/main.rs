@@ -175,9 +175,10 @@ impl App {
         }
     }
     fn draw(&mut self) -> Result<()> {
-        let c = if let Some(e) = &self.editor {
-            e.draw(&self.view.pointer)?
-        } else if matches!(self.mode, "bind" | "notice" | "session") {
+        if let Some(e) = &mut self.editor {
+            return self.view.paint(e.draw(&self.view.pointer)?, 255, false);
+        }
+        let c = if matches!(self.mode, "bind" | "notice" | "session") {
             let size = self.view.win.inner_size();
             let mut c = Canvas::new(size.width, size.height)?;
             let R(_, _, w, h) = c.bounds();
@@ -251,7 +252,7 @@ impl App {
         } else {
             return Ok(());
         };
-        self.view.paint(c, 255, false)
+        self.view.paint(&c, 255, false)
     }
     fn start(&mut self, kind: String, delay: Duration) {
         self.mode = "loading";

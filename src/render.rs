@@ -102,6 +102,10 @@ fn paint(col: u32, a: u8) -> Paint<'static> {
     p.set_color_rgba8(r, g, b, a);
     p
 }
+pub fn is_opaque(img: &RgbaImage) -> bool {
+    img.as_raw().as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+}
+
 pub struct Canvas(pub Pixmap);
 impl Canvas {
     pub fn new(w: u32, h: u32) -> Result<Self> {
@@ -177,6 +181,32 @@ impl Canvas {
     }
     pub fn shade(&mut self, r: R) {
         let R(_, _, w, h) = self.bounds();
+        // Integral selection edges have no partial coverage. Blend directly in
+        // premultiplied RGBA, leaving the selected span of each row untouched.
+        if r.0 >= 0.
+            && r.1 >= 0.
+            && r.2 >= 0.
+            && r.3 >= 0.
+            && r.right() <= w
+            && r.bottom() <= h
+            && [r.0, r.1, r.2, r.3].iter().all(|v| v.fract() == 0.)
+        {
+            let stride = self.0.width() as usize * 4;
+            let pixels = self.0.data_mut();
+            let (top, rest) = pixels.split_at_mut(r.1 as usize * stride);
+            let (middle, bottom) = rest.split_at_mut(r.3 as usize * stride);
+            dim(top);
+            dim(bottom);
+            for row in middle.chunks_exact_mut(stride) {
+                dim(&mut row[..r.0 as usize * 4]);
+                dim(&mut row[r.right() as usize * 4..]);
+            }
+            return;
+        }
+        self.shade_rects(r)
+    }
+    fn shade_rects(&mut self, r: R) {
+        let R(_, _, w, h) = self.bounds();
         for b in [
             R(0., 0., w, r.1),
             R(0., r.bottom(), w, h - r.bottom()),
@@ -186,10 +216,32 @@ impl Canvas {
             self.fill(b, 0x07101c, 116)
         }
     }
+    // Pins have a white backing. When the image fills it we can write each
+    // pixel once, without clearing the canvas or blending a white rectangle.
+    pub fn pin_image(&mut self, img: &RgbaImage, m: Map, opaque: bool) {
+        let (w, h) = (self.0.width(), self.0.height());
+        // Leave a margin around half-pixel edges for the rasterizer's
+        // fixed-point coverage rounding. Letterboxing uses the usual path.
+        if opaque
+            && m.0 == 0.
+            && m.1 == 0.
+            && (img.width() as f32 * m.2 - w as f32).abs() < 0.49
+            && (img.height() as f32 * m.2 - h as f32).abs() < 0.49
+        {
+            if m.2 == 1. {
+                self.0.data_mut().copy_from_slice(img.as_raw());
+            } else {
+                scale_on_white(img, self.0.data_mut(), w as usize, m.2);
+            }
+        } else {
+            self.fill(self.bounds(), WHITE, 255);
+            self.image(img, m, opaque);
+        }
+    }
     pub fn image(&mut self, img: &RgbaImage, m: Map, opaque: bool) {
         let (w, h) = img.dimensions();
         let mut owned;
-        let has_alpha = !opaque && img.as_raw().chunks_exact(4).any(|p| p[3] != 255);
+        let has_alpha = !opaque && !is_opaque(img);
         let data = if has_alpha {
             owned = img.as_raw().clone();
             for p in owned.chunks_exact_mut(4) {
@@ -293,6 +345,60 @@ impl Canvas {
         self.label(r, s, size, WHITE)
     }
 }
+// Match tiny-skia's low-precision source-over rounding for #07101c at alpha 116.
+fn dim(bytes: &mut [u8]) {
+    // Two independent 16-bit lanes per multiply. Each product fits in its lane.
+    const MASK: u32 = 0x00ff00ff;
+    for p in bytes.as_chunks_mut::<4>().0 {
+        let rgba = u32::from_le_bytes(*p);
+        let rb = (rgba & MASK) * 139 + MASK;
+        let ga = ((rgba >> 8) & MASK) * 139 + MASK;
+        let dimmed = ((rb >> 8) & MASK) | (ga & !MASK);
+        *p = (dimmed + u32::from_le_bytes([3, 7, 13, 116])).to_le_bytes();
+    }
+}
+
+// Axis-aligned bilinear sampling. Reuse horizontal coordinates for every row
+// and keep the same sample order, white backing and rounding as tiny-skia.
+fn scale_on_white(img: &RgbaImage, dst: &mut [u8], width: usize, scale: f32) {
+    let inv = scale.recip();
+    let axis = |i: usize, n: usize| {
+        let center = (i as f32 + 0.5) * inv;
+        let a = center - 0.5;
+        (
+            (a as usize).min(n - 1),
+            ((a + 1.) as usize).min(n - 1),
+            (center + 0.5).fract(),
+        )
+    };
+    let stride = img.width() as usize;
+    let columns: Vec<_> = (0..width).map(|x| axis(x, stride)).collect();
+    let src = img.as_raw().as_chunks::<4>().0;
+    for (y, row) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .chunks_exact_mut(width)
+        .enumerate()
+    {
+        let (t, b, v) = axis(y, img.height() as usize);
+        let top = &src[t * stride..(t + 1) * stride];
+        let bottom = &src[b * stride..(b + 1) * stride];
+        for (pixel, &(l, r, u)) in row.iter_mut().zip(&columns) {
+            let (a, b, c, d) = ((1. - u) * (1. - v), u * (1. - v), (1. - u) * v, u * v);
+            let white = 1. - (a + b + c + d);
+            let (tl, tr, bl, br) = (top[l], top[r], bottom[l], bottom[r]);
+            let norm = |x: u8| x as f32 * (1. / 255.);
+            for i in 0..4 {
+                let value = a * norm(tl[i]) + b * norm(tr[i]) + c * norm(bl[i]) + d * norm(br[i]);
+                // At 2^23, adjacent f32 values are exactly one apart. Adding
+                // that bias rounds [0,255] to nearest-even in the low byte,
+                // avoiding a scalar round() library call per channel.
+                pixel[i] = ((value + white) * 255. + 8_388_608.).to_bits() as u8;
+            }
+        }
+    }
+}
+
 thread_local! {
     static FONT:Option<FontVec>={
         let win=PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(||"C:/Windows".into())).join("Fonts");
@@ -449,6 +555,66 @@ pub fn card(text: &str) -> Result<(Photo, Vec<rongpin_ocr::Line>)> {
         )
     }
     Ok((Arc::new(c.into_image()), lines))
+}
+#[test]
+fn pin_scaling_matches_rasterizer() {
+    for (w, h) in [(73, 51), (1, 19), (301, 177), (160, 96), (1920, 1080)] {
+        let mut img = RgbaImage::from_fn(w, h, |x, y| {
+            image::Rgba([(x * 71 + y) as u8, (y * 19 + x) as u8, (x * y) as u8, 255])
+        });
+        let scales: &[f32] = if w == 1920 {
+            &[0.8, 0.88]
+        } else {
+            &[0.25, 0.8, 0.88, 1., 1.1, 2., 2.75, 4.]
+        };
+        for &scale in scales {
+            if scale == 4. {
+                img.get_pixel_mut(0, 0).0[3] = 128;
+            }
+            let dw = (w as f32 * scale).max(1.) as u32;
+            let dh = (h as f32 * scale).max(1.) as u32;
+            let m = Map::fit(dw as f32, dh as f32, &img, f32::MAX);
+            let mut fast = Canvas::new(dw, dh).unwrap();
+            let mut reference = Canvas::new(dw, dh).unwrap();
+            fast.pin_image(&img, m, is_opaque(&img));
+            reference.fill(reference.bounds(), WHITE, 255);
+            reference.image(&img, m, false);
+            if let Some(i) = fast
+                .0
+                .data()
+                .iter()
+                .zip(reference.0.data())
+                .position(|(a, b)| a != b)
+            {
+                panic!(
+                    "{w}x{h} at {scale}, byte {i}: {} vs {}",
+                    fast.0.data()[i],
+                    reference.0.data()[i]
+                );
+            }
+        }
+    }
+}
+#[test]
+fn integral_shade_matches_rasterizer() {
+    let mut src = Canvas::new(513, 19).unwrap();
+    for (i, p) in src.0.data_mut().chunks_exact_mut(4).enumerate() {
+        let v = i as u8;
+        p.copy_from_slice(&[v, v / 2, v / 3, if i % 2 == 0 { 255 } else { v }]);
+    }
+    for r in [
+        R(0., 0., 0., 0.),
+        R(0., 0., 513., 19.),
+        R(9., 3., 207., 8.),
+        R(0., 1., 513., 18.),
+        R(500., 5., 13., 0.),
+    ] {
+        let mut fast = Canvas(src.0.clone());
+        let mut reference = Canvas(src.0.clone());
+        fast.shade(r);
+        reference.shade_rects(r);
+        assert_eq!(fast.0, reference.0, "{r:?}");
+    }
 }
 #[test]
 fn custom_colors() {

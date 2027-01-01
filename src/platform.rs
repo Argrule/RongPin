@@ -7,6 +7,8 @@ use tao::{
     keyboard::{KeyCode, ModifiersState},
 };
 use tray_icon::menu::{ContextMenu, Menu};
+#[cfg(windows)]
+use windows::Win32::Graphics::Gdi::*;
 pub enum Input {
     Move,
     Down(MouseButton, bool),
@@ -86,6 +88,10 @@ impl Pointer {
 pub struct View {
     pub win: Rc<Window>,
     pub pointer: Pointer,
+    #[cfg(windows)]
+    bitmap: Option<Bitmap>,
+    #[cfg(windows)]
+    pin: bool,
     #[cfg(not(windows))]
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
 }
@@ -119,6 +125,10 @@ impl View {
         Ok(Self {
             win,
             pointer: Pointer::default(),
+            #[cfg(windows)]
+            bitmap: None,
+            #[cfg(windows)]
+            pin,
             #[cfg(not(windows))]
             surface,
         })
@@ -166,6 +176,7 @@ impl View {
         unsafe {
             let hwnd = HWND(self.win.hwnd() as _);
             let _ = ShowWindow(hwnd, SW_HIDE);
+            self.bitmap = None;
             // Release the compositor's retained full-desktop bitmap between captures.
             let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             SetWindowLongW(hwnd, GWL_EXSTYLE, (style & !WS_EX_LAYERED.0) as i32);
@@ -193,23 +204,14 @@ impl View {
         }
     }
     #[cfg(windows)]
-    pub fn paint(&mut self, c: Canvas, opacity: u8, through: bool) -> Result<()> {
-        use windows::Win32::{
-            Foundation::{COLORREF, POINT, SIZE},
-            Graphics::Gdi::*,
-        };
+    pub fn paint(&mut self, c: &Canvas, opacity: u8, through: bool) -> Result<()> {
+        use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
         let (w, h) = (c.0.width() as i32, c.0.height() as i32);
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as _,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
+        let mut bitmap = match self.bitmap.take() {
+            Some(b) if b.size == (w, h) => b,
+            _ => Bitmap::new(w, h)?,
         };
+        bitmap.write(c);
         // Present one complete premultiplied frame, including the very first hidden frame.
         unsafe {
             let hwnd = HWND(self.win.hwnd() as _);
@@ -219,45 +221,32 @@ impl View {
             if style != old {
                 SetWindowLongW(hwnd, GWL_EXSTYLE, style as _);
             }
-            let mut bits = std::ptr::null_mut();
-            let bmp = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
-            let dc = CreateCompatibleDC(None);
-            if dc.is_invalid() {
-                let _ = DeleteObject(bmp.into());
-                anyhow::bail!("无法创建绘图设备")
-            }
-            let prev = SelectObject(dc, bmp.into());
-            let pixels =
-                std::slice::from_raw_parts_mut(bits.cast::<u32>(), w as usize * h as usize);
-            for (out, p) in pixels.iter_mut().zip(c.0.data().chunks_exact(4)) {
-                *out = u32::from_le_bytes([p[2], p[1], p[0], p[3]]);
-            }
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as _,
                 BlendFlags: 0,
                 SourceConstantAlpha: opacity,
                 AlphaFormat: AC_SRC_ALPHA as _,
             };
-            let result = UpdateLayeredWindow(
+            UpdateLayeredWindow(
                 hwnd,
                 None,
                 None,
                 Some(&SIZE { cx: w, cy: h }),
-                Some(dc),
+                Some(bitmap.dc),
                 Some(&POINT::default()),
                 COLORREF(0),
                 Some(&blend),
                 ULW_ALPHA,
-            );
-            SelectObject(dc, prev);
-            let _ = DeleteDC(dc);
-            let _ = DeleteObject(bmp.into());
-            result?;
+            )?;
+        }
+        // A static pin shouldn't retain a second full-size backing image.
+        if !self.pin {
+            self.bitmap = Some(bitmap);
         }
         Ok(())
     }
     #[cfg(not(windows))]
-    pub fn paint(&mut self, c: Canvas, _opacity: u8, _through: bool) -> Result<()> {
+    pub fn paint(&mut self, c: &Canvas, _opacity: u8, _through: bool) -> Result<()> {
         self.surface
             .resize(c.0.width().try_into()?, c.0.height().try_into()?)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -269,5 +258,96 @@ impl View {
             *out = u32::from_le_bytes([p[2], p[1], p[0], 0]);
         }
         buf.present().map_err(|e| anyhow::anyhow!("{e}"))
+    }
+}
+
+#[cfg(windows)]
+struct Bitmap {
+    size: (i32, i32),
+    dc: HDC,
+    bmp: HBITMAP,
+    previous: HGDIOBJ,
+    bits: *mut u32,
+}
+
+#[cfg(windows)]
+impl Bitmap {
+    fn new(w: i32, h: i32) -> Result<Self> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as _,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let mut bits = std::ptr::null_mut();
+            let bmp = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                let _ = DeleteObject(bmp.into());
+                anyhow::bail!("无法创建绘图设备")
+            }
+            let previous = SelectObject(dc, bmp.into());
+            if previous.is_invalid() {
+                let _ = DeleteDC(dc);
+                let _ = DeleteObject(bmp.into());
+                anyhow::bail!("无法选入位图")
+            }
+            Ok(Self {
+                size: (w, h),
+                dc,
+                bmp,
+                previous,
+                bits: bits.cast(),
+            })
+        }
+    }
+
+    fn write(&mut self, c: &Canvas) {
+        let (w, h) = self.size;
+        // A top-down 32-bit DIB has exactly w pixels per row. Only the UI
+        // thread accesses it and the previous UpdateLayeredWindow has returned.
+        let pixels = unsafe { std::slice::from_raw_parts_mut(self.bits, w as usize * h as usize) };
+        let (rgba, _) = c.0.data().as_chunks::<4>();
+        assert_eq!(rgba.len(), pixels.len());
+        for (out, &p) in pixels.iter_mut().zip(rgba) {
+            let x = u32::from_le_bytes(p);
+            *out = (x & 0xff00ff00) | (x.rotate_left(16) & 0x00ff00ff);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            let _ = DeleteDC(self.dc);
+            let _ = DeleteObject(self.bmp.into());
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn bitmap_rewrites_bgra_including_alpha() {
+    let mut c = Canvas::new(19, 3).unwrap();
+    let mut bitmap = Bitmap::new(19, 3).unwrap();
+    for alpha in [255, 121, 0] {
+        for (i, pixel) in c.0.data_mut().chunks_exact_mut(4).enumerate() {
+            let n = (i as u8).min(alpha);
+            pixel.copy_from_slice(&[n, n / 2, n / 3, alpha]);
+        }
+        bitmap.write(&c);
+        // The DIB is live, and no draw is pending on its DC.
+        let out = unsafe { std::slice::from_raw_parts(bitmap.bits, 19 * 3) };
+        for (&bgra, p) in out.iter().zip(c.0.data().chunks_exact(4)) {
+            assert_eq!(bgra.to_le_bytes(), [p[2], p[1], p[0], p[3]]);
+        }
     }
 }

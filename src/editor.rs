@@ -15,6 +15,7 @@ enum Drag {
 }
 pub struct Editor {
     pub src: Photo,
+    frame: Option<Canvas>,
     pub file: bool,
     pub mode: String,
     screen: R,
@@ -43,6 +44,7 @@ impl Editor {
         let whole = R(0., 0., src.width() as _, src.height() as _);
         let mut e = Self {
             src,
+            frame: None,
             file,
             mode,
             whole,
@@ -156,8 +158,12 @@ impl Editor {
         }
         Some(Bar::new(self, self.map.r(self.area?), self.screen))
     }
-    pub fn draw(&self, ptr: &platform::Pointer) -> Result<Canvas> {
-        let mut c = Canvas::new(self.screen.2 as _, self.screen.3 as _)?;
+    pub fn draw(&mut self, ptr: &platform::Pointer) -> Result<&Canvas> {
+        // The editor owns one screen-sized buffer for this capture only.
+        let mut c = match self.frame.take() {
+            Some(frame) => frame,
+            None => Canvas::new(self.screen.2 as _, self.screen.3 as _)?,
+        };
         let m = self.map;
         let p = ptr.pos;
         let d = self.dpi;
@@ -216,7 +222,7 @@ impl Editor {
         if !self.tip.is_empty() {
             c.badge(P(self.screen.2 / 2., 16. * d), &self.tip, 14. * d)
         }
-        Ok(c)
+        Ok(self.frame.insert(c))
     }
     fn writing(&self) -> Option<&Mark> {
         self.draft.as_ref().filter(|m| m.tool == "text")
@@ -735,7 +741,8 @@ mod tests {
                 .into(),
             });
         }
-        let frame = e.draw(&ptr).unwrap().into_image();
+        e.draw(&ptr).unwrap();
+        let frame = e.frame.take().unwrap().into_image();
         assert_eq!(frame.dimensions(), (1080, 660));
         assert!(frame.get_pixel(500, 650)[0] < 200);
         if let Ok(path) = std::env::var("RONGPIN_TEST_PREVIEW") {
@@ -747,6 +754,29 @@ mod tests {
         e.draw(&ptr).unwrap();
         e.mode = "scroll".into();
         e.draw(&ptr).unwrap();
+    }
+    #[test]
+    fn reused_frame_matches_fresh_after_drag_and_annotation() {
+        let mut e = sample_editor();
+        let mut ptr = platform::Pointer::default();
+        ptr.pos = P(25., 80.);
+        e.start(ptr.pos, &ptr, false);
+        ptr.pos = P(702., 551.);
+        e.moving(ptr.pos, &ptr);
+        let buffer = e.draw(&ptr).unwrap().0.data().as_ptr();
+        e.finish();
+        e.marks.push(Mark {
+            tool: "arrow",
+            color: HOT,
+            size: 4.,
+            points: vec![P(40., 120.), P(390., 440.)],
+            text: String::new(),
+        });
+        ptr.pos = P(404., 301.);
+        let reused = e.draw(&ptr).unwrap();
+        assert_eq!(buffer, reused.0.data().as_ptr());
+        let rendered = e.frame.take().unwrap();
+        assert_eq!(rendered.0, e.draw(&ptr).unwrap().0);
     }
     #[test]
     fn drag_and_quick_copy() {

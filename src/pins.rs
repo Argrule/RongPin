@@ -13,6 +13,7 @@ enum Drag {
 pub struct Pin {
     pub view: View,
     pub src: Photo,
+    opaque: bool,
     pub serial: u64,
     lifetime: Arc<()>,
     undo: Option<(Photo, f64)>,
@@ -127,6 +128,7 @@ impl App {
         let id = view.win.id();
         let mut p = Pin {
             view,
+            opaque: is_opaque(&src),
             src,
             serial: 0,
             select_all,
@@ -379,8 +381,7 @@ impl Pin {
         let (w, h) = self.dims();
         let mut c = Canvas::new(w, h)?;
         let m = self.map();
-        c.fill(c.bounds(), WHITE, 255);
-        c.image(&self.src, m, false);
+        c.pin_image(&self.src, m, self.opaque);
         c.frame(c.bounds().pad(-0.5), 0x8992a1, 1., false);
         let ptr = &self.view.pointer;
         self.selection.draw(&mut c, m);
@@ -402,7 +403,7 @@ impl Pin {
         } else if self.pending && self.select_all {
             c.badge(P(w as f32 / 2., 7.), "正在识别文字", 14.)
         }
-        self.view.paint(c, self.opacity, self.through)
+        self.view.paint(&c, self.opacity, self.through)
     }
     fn menu(&mut self) -> Result<()> {
         let menu = Menu::new();
@@ -623,6 +624,7 @@ impl Pin {
             self.src = Arc::new(next);
         }
         self.undo = Some(previous);
+        self.opaque = is_opaque(&self.src);
         (self.w, self.h) = self.src.dimensions();
         self.resize();
         Ok(())
