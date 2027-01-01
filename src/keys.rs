@@ -99,7 +99,11 @@ impl Keys {
         ensure!(i < ACTIONS.len(), "快捷键不存在");
         let key = label.parse::<HotKey>()?;
         ensure!(
-            label.contains('+') || label.starts_with('F'),
+            label.contains('+')
+                || label
+                    .strip_prefix('F')
+                    .and_then(|s| s.parse::<u8>().ok())
+                    .is_some_and(|n| (1..=24).contains(&n)),
             "请使用组合键或功能键"
         );
         if self.live[i] == Some(key) {

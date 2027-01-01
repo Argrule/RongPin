@@ -1,6 +1,6 @@
 [package]
 name = "rongpin"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.88"
 description = "RongPin 屏幕截图与文字识别"
@@ -13,19 +13,17 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 arboard = "3.6"
-base64 = "0.22"
+ab_glyph = "0.2"
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
 global-hotkey = "0.7"
 image = { version = "0.25.8", default-features = false, features = ["png", "jpeg", "ico", "bmp"] }
 rfd = { version = "0.15.4", default-features = false, features = ["gtk3"] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tao = "0.34"
 tray-icon = { version = "0.21", default-features = false }
-wry = "0.53"
 rongpin-ocr = { path = "ocr" }
 
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.38"
 windows = { version = "0.61.3", features = [
  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"
 ] }
@@ -46,3 +44,7 @@ resolver = "2"
 
 [target.'cfg(not(windows))'.dependencies]
 screenshots = "0.8.10"
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"

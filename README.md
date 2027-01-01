@@ -23,7 +23,7 @@
 
 1. 登录 GitHub，打开 [Windows x64 自动构建](https://github.com/Argrule/RongPin/actions/workflows/windows.yml)，选择 `main` 分支最近一次成功的构建。
 2. 在页面底部的 **Artifacts** 中下载 `RongPin-版本号-windows-x64.zip`。仓库首页的 **Code → Download ZIP** 下载的是[源码](#源码构建)。
-3. 解压整个便携包，保留 `RongPin.exe` 旁的 `runtime` 文件夹。首次运行需要系统安装 WebView2 运行时。
+3. 解压整个便携包，保留 `RongPin.exe` 旁的 `runtime` 文件夹。截图和贴图均使用原生窗口，无需安装 WebView2。
 
 双击 `RongPin.exe`，在任务栏通知区域找到橙色取景框图标。左键截图，中键贴出剪贴板内容，右键打开菜单和设置。
 
@@ -98,7 +98,7 @@
 
 ## 更多功能
 
-- **标注与编辑**　框选后可添加矩形、椭圆、箭头、画笔、文字和马赛克。点击工具条的「…」展开直线、荧光笔、模糊、自动编号及橡皮擦。托盘菜单也能打开本地图片或剪贴板图片。
+- **标注与编辑**　框选后可添加矩形、椭圆、箭头、画笔、文字和马赛克。点击工具条的「…」展开直线、荧光笔、模糊、自动编号及橡皮擦。点击调色板右侧的吸管可从图中取色。也可先复制 HEX 或 RGB 色值，选好工具后按 Ctrl + V 设置颜色。托盘菜单也能打开本地图片或剪贴板图片，编辑时按住 Alt 拖动平移，Ctrl + 滚轮缩放，按 0 复位。
 - **延时截图**　可设置 3、5 或 10 秒延时，方便截取悬浮菜单。
 - **滚动长截图**　框选滚动区域，避开固定顶栏，点击“开始滚动拼接”。缓慢向下滚动，保留部分重叠内容，点击“完成”后继续编辑。
 - **区域录制**　支持无声 MP4 和 GIF。仅录制需要 FFmpeg，将 `ffmpeg.exe` 放在程序旁边或加入 `PATH`。
@@ -106,7 +106,7 @@
 
 ## 源码构建
 
-Windows x64 需要 Rust 工具链（项目指定 1.91.0）、MSVC、Windows SDK 和 WebView2 运行时。仓库已包含该平台所需的 ONNX Runtime 动态库与 OCR 模型。
+Windows x64 需要 Rust 工具链（项目指定 1.91.0）、MSVC 和 Windows SDK。仓库已包含该平台所需的 ONNX Runtime 动态库与 OCR 模型。
 
 ```powershell
 git clone https://github.com/Argrule/RongPin.git
@@ -117,7 +117,7 @@ cargo build --locked --release
 
 构建时会把运行库复制到 `target/release/runtime/win-x64/`。如需便携包，在 PowerShell 7 中运行 `./scripts/package-windows.ps1`，压缩包会生成在 `target/` 下。
 
-GitHub Actions 在推送到 `main`、推送 `v*` 标签、向 `main` 提交拉取请求或手动触发时，自动编译、测试并打包 Windows x64 版本。
+GitHub Actions 在推送到 `main`、推送 `v*` 标签、向 `main` 提交拉取请求或手动触发时，自动编译、测试并打包 Windows x64 版本，同时对 macOS 和 Linux 执行 `cargo check`。
 
 <details>
 <summary>运行测试</summary>
@@ -125,18 +125,16 @@ GitHub Actions 在推送到 `main`、推送 `v*` 标签、向 `main` 提交拉�
 ```powershell
 cargo test --locked --release --workspace
 cargo clippy --locked --release --workspace --all-targets -- -D warnings
-node tests/pin.cjs
-node tests/presentation.cjs
 ```
 
-Node.js 仅用于界面交互测试。退出托盘程序后，可执行 `cargo run --locked --release --features pin-demo` 打开示例图片，体验贴图和取字。
+退出托盘程序后，可执行 `cargo run --locked --release --features pin-demo` 打开示例图片，体验贴图和取字。
 
 </details>
 
 <details>
 <summary>macOS 和 Linux 构建说明（实验性）</summary>
 
-这两个平台的完整桌面应用尚未经过实机验证。请在目标系统上先运行 `python3 scripts/runtime.py` 准备对应架构的 ONNX Runtime，再执行 `cargo build --locked --release`。macOS 使用 WKWebView，Linux 还需要 GTK 3、WebKitGTK 4.1 和 AppIndicator 等系统依赖。窗口探测目前仅支持 Windows。
+这两个平台的完整桌面应用尚未经过实机验证。请在目标系统上先运行 `python3 scripts/runtime.py` 准备对应架构的 ONNX Runtime，再执行 `cargo build --locked --release`。窗口和绘制分别使用 Tao 和 tiny-skia，macOS 与 Linux 使用 softbuffer 显示图像。Linux 需要 GTK 3、AppIndicator 和中文字体。自动探测窗口、贴图透明度和录制时隐藏控制条目前仅在 Windows 上实现。
 
 </details>
 

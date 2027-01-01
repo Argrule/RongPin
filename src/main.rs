@@ -9,14 +9,21 @@ mod tray;
 use std::sync::Arc;
 #[cfg(windows)]
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
-#[cfg(windows)]
-use wry::WebViewBuilderExtWindows;
-
+mod annotation;
+mod editor;
+mod platform;
+mod render;
+mod selection;
+mod toolbar;
 use anyhow::{ensure, Context, Result};
 use capture::Area;
+use editor::Editor;
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use media::Photo;
-use serde_json::{json, Value};
+use pins::Pin;
+use platform::{Input, View};
+use render::{Canvas, HOT, INK, P, R, WHITE};
+use std::time::Instant;
 use std::{
     collections::HashMap,
     fs,
@@ -31,29 +38,27 @@ use tao::{
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
     window::{Icon, Window, WindowBuilder, WindowId},
 };
+use tao::{event::MouseButton, keyboard::KeyCode, window::CursorIcon};
 #[cfg(windows)]
 use windows::{
     core::w,
     Win32::{
         Foundation::HWND,
         Graphics::Dwm::{
-            DwmFlush, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED,
-            DWMWINDOWATTRIBUTE,
+            DwmFlush, DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWINDOWATTRIBUTE,
         },
         UI::WindowsAndMessaging::*,
     },
 };
-use wry::{WebContext, WebView, WebViewBuilder};
-
 enum Msg {
-    Command(Option<WindowId>, Value),
+    Command(String),
     Hotkey(u32),
     Recognized(WindowId, u64, Result<Vec<rongpin_ocr::Line>>),
     Timeout(u64),
     RetryKeys,
-    Shot(Result<(Photo, Value)>),
+    Shot(String, Result<(Photo, Vec<Area>)>),
     Done(Result<session::Output>),
-    Reply(Value),
+    Progress(String),
 }
 type Proxy = EventLoopProxy<Msg>;
 type Target = EventLoopWindowTarget<Msg>;
@@ -64,7 +69,7 @@ fn stamp() -> u128 {
         .as_millis()
 }
 fn action(name: &str) -> Msg {
-    Msg::Command(None, json!({"cmd":name}))
+    Msg::Command(name.to_owned())
 }
 
 fn icon() -> image::RgbaImage {
@@ -87,189 +92,30 @@ fn set_dwm_flag(win: &Window, attribute: DWMWINDOWATTRIBUTE, enabled: bool) -> b
     }
 }
 
-struct View {
-    web: WebView,
-    win: Window,
-    frame: u64,
-    awaiting_frame: bool,
-}
-impl View {
-    fn new(target: &Target, proxy: &Proxy, context: &mut WebContext, pin: bool) -> Result<Self> {
-        let img = icon();
-        let (w, h) = img.dimensions();
-        let builder = WindowBuilder::new();
-        #[cfg(windows)]
-        let builder = builder
-            .with_skip_taskbar(true)
-            .with_undecorated_shadow(false)
-            .with_transparent(true);
-        let win = builder
-            .with_title(if pin {
-                "RongPin · 贴图"
-            } else {
-                "RongPin · 捕获"
-            })
-            .with_visible(false)
-            .with_decorations(false)
-            .with_resizable(false)
-            .with_always_on_top(pin)
-            .with_window_icon(Some(Icon::from_rgba(img.into_raw(), w, h)?))
-            .build(target)?;
-        #[cfg(windows)]
-        set_dwm_flag(&win, DWMWA_TRANSITIONS_FORCEDISABLED, true);
-        let id = win.id();
-        let p = proxy.clone();
-        let html = if pin {
-            include_str!("../ui/pin.html").replace("/*PIN*/", include_str!("../ui/pin.js"))
-        } else {
-            include_str!("../ui/index.html")
-                .replace("/*STYLE*/", include_str!("../ui/style.css"))
-                .replace("/*CARD*/", include_str!("../ui/card.js"))
-                .replace("/*APP*/", include_str!("../ui/app.js"))
-        };
-        let builder = WebViewBuilder::new_with_web_context(context);
-        #[cfg(windows)]
-        let builder = builder
-            .with_browser_accelerator_keys(false)
-            .with_transparent(true);
-        let builder = builder
-            .with_initialization_script(include_str!("../ui/presentation.js"))
-            .with_hotkeys_zoom(false)
-            .with_devtools(false)
-            .with_navigation_handler(|url| {
-                url == "about:blank" || url.starts_with("data:text/html")
-            })
-            .with_ipc_handler(move |r| {
-                if let Ok(v) = serde_json::from_str(r.body()) {
-                    let _ = p.send_event(Msg::Command(Some(id), v));
-                }
-            })
-            .with_html(html);
-        #[cfg(not(target_os = "linux"))]
-        let web = builder.build(&win)?;
-        #[cfg(target_os = "linux")]
-        let web = {
-            use tao::platform::unix::WindowExtUnix;
-            use wry::WebViewBuilderExtUnix;
-            builder.build_gtk(win.default_vbox().context("GTK 容器不可用")?)?
-        };
-        Ok(Self {
-            web,
-            win,
-            frame: 0,
-            awaiting_frame: false,
-        })
-    }
-    fn send(&self, v: Value) {
-        let _ = self.web.evaluate_script(&format!("window.receive({v})"));
-    }
-    // Require a matching first-frame acknowledgement for every presentation.
-    // The same host is reused for capture, settings, notifications and recording.
-    fn prepare(&mut self, data: &mut Value) {
-        #[cfg(windows)]
-        self.low_memory(false);
-        // A reused WebView can retain its last GPU surface while hidden. Let
-        // it render at the new bounds without exposing the previous screenshot.
-        #[cfg(windows)]
-        if self.frame > 0 && !self.win.is_visible() && set_dwm_flag(&self.win, DWMWA_CLOAK, true) {
-            self.win.set_visible(true);
-        }
-        self.frame += 1;
-        self.awaiting_frame = true;
-        data["frame"] = json!(self.frame);
-    }
-    fn present(&mut self, mut data: Value) {
-        self.prepare(&mut data);
-        self.send(data);
-    }
-    fn present_image(&mut self, mut data: Value, img: &Photo) -> Result<()> {
-        self.prepare(&mut data);
-        data["pixels"] = json!([img.width(), img.height()]);
-        #[cfg(windows)]
-        if media::share(&self.web, img, &data).is_ok() {
-            return Ok(());
-        }
-        data["src"] = json!(media::encode(img)?);
-        self.send(data);
-        Ok(())
-    }
-    #[cfg(windows)]
-    fn low_memory(&self, idle: bool) {
-        use webview2_com::Microsoft::Web::WebView2::Win32::{
-            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-        };
-        use windows::core::Interface;
-        use wry::WebViewExtWindows;
-        unsafe {
-            if let Ok(core) = self
-                .web
-                .controller()
-                .CoreWebView2()
-                .and_then(|v| v.cast::<ICoreWebView2_19>())
-            {
-                let _ = core.SetMemoryUsageTargetLevel(if idle {
-                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-                } else {
-                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-                });
-            }
-        }
-    }
-    fn conceal(&mut self) {
-        self.awaiting_frame = false;
-        self.win.set_visible(false);
-    }
-    fn reveal(&mut self, message: &Value) -> bool {
-        if !self.awaiting_frame || message["frame"].as_u64() != Some(self.frame) {
-            return false;
-        }
-        self.awaiting_frame = false;
-        self.win.set_minimized(false);
-        self.win.set_visible(true);
-        #[cfg(windows)]
-        unsafe {
-            if self.frame > 1 {
-                let _ = DwmFlush();
-                set_dwm_flag(&self.win, DWMWA_CLOAK, false);
-            }
-            let _ = SetForegroundWindow(HWND(self.win.hwnd() as _));
-        }
-        self.win.set_focus();
-        let _ = self.web.focus();
-        true
-    }
-    fn place(&self, a: Area) {
-        self.win.set_outer_position(PhysicalPosition::new(a.x, a.y));
-        self.win.set_inner_size(PhysicalSize::new(a.w, a.h));
-    }
-}
-struct Pin {
-    view: View,
-    src: Photo,
-    serial: u64,
-    select_all: bool,
-    lifetime: Arc<()>,
-    undo: Option<(Photo, f64)>,
-    w: u32,
-    h: u32,
-    scale: f64,
-    thumbnail: bool,
-    through: bool,
-    top: bool,
+fn arrow(k: KeyCode) -> Option<(i32, i32)> {
+    use KeyCode::*;
+    Some(match k {
+        ArrowLeft => (-1, 0),
+        ArrowRight => (1, 0),
+        ArrowUp => (0, -1),
+        ArrowDown => (0, 1),
+        _ => return None,
+    })
 }
 struct App {
     view: View,
     pins: HashMap<WindowId, Pin>,
-    handoff: Option<WindowId>,
-    ctx: WebContext,
+    menu_pin: Option<WindowId>,
+    editor: Option<Editor>,
+    panel: String,
+    binding: usize,
     proxy: Proxy,
     keys: keys::Keys,
     tray: tray::Tray,
     worker: mpsc::Sender<ocr::Job>,
     serial: u64,
     history: Vec<Photo>,
-    original: Option<Photo>,
+
     last_area: Option<Area>,
     last_closed: Option<Photo>,
     quick_dir: Option<PathBuf>,
@@ -290,266 +136,172 @@ impl App {
         });
     }
     fn hide(&mut self) {
+        self.editor = None;
         self.mode = "idle";
         self.recent_index = None;
-        self.original = None;
         self.view.conceal();
-        if let Some(id) = self.handoff.take() {
-            self.pins.remove(&id);
-        }
+        self.view.win.set_cursor_icon(CursorIcon::Default);
         self.view.win.set_content_protection(false);
-        self.view.win.set_always_on_top(false);
-        self.view.send(json!({"type":"reset"}));
-        #[cfg(windows)]
-        self.view.low_memory(true);
     }
-    fn popup(&mut self, target: &Target, v: Value, bind: bool) {
-        let win = &self.view.win;
-        let Some(m) = win.primary_monitor() else {
-            return;
-        };
-
-        let pos = target.cursor_position().unwrap_or_default();
-        let near = target
-            .available_monitors()
-            .find(|m| {
-                let p = m.position();
-                let size = m.size();
-                pos.x >= p.x as f64
-                    && pos.y >= p.y as f64
-                    && pos.x < (p.x + size.width as i32) as f64
-                    && pos.y < (p.y + size.height as i32) as f64
-            })
-            .unwrap_or(m);
-        let s = near.scale_factor();
+    fn popup(&mut self, target: &Target, text: &str, bind: bool) -> Result<()> {
+        let m = target.primary_monitor().context("未找到屏幕")?;
+        let d = m.scale_factor();
         let (w, h) = (
-            (340. * s) as u32,
-            ((if bind { 76. } else { 60. }) * s) as u32,
+            (405. * d) as u32,
+            (if bind { 108. } else { 84. } * d) as u32,
         );
-        let p = near.position();
-        let size = near.size();
-        let x =
-            (pos.x as i32 - w as i32 / 2).clamp(p.x, (p.x + size.width as i32 - w as i32).max(p.x));
-        let y = (pos.y as i32 - h as i32 - 20)
-            .clamp(p.y, (p.y + size.height as i32 - h as i32).max(p.y));
-        self.view.place(Area { x, y, w, h });
         self.mode = if bind { "bind" } else { "notice" };
-        win.set_always_on_top(true);
-        self.view.present(v);
+        self.panel = text.into();
+        self.view.place(Area {
+            x: m.position().x + (m.size().width as i32 - w as i32) / 2,
+            y: m.position().y + (m.size().height as i32 - h as i32) / if bind { 2 } else { 6 },
+            w,
+            h,
+        });
+        self.draw()?;
+        self.view.show(bind);
         self.timeout += 1;
         let seq = self.timeout;
         let proxy = self.proxy.clone();
         thread::spawn(move || {
-            thread::sleep(Duration::from_millis(if bind { 20000 } else { 2400 }));
+            thread::sleep(Duration::from_secs(if bind { 30 } else { 4 }));
             let _ = proxy.send_event(Msg::Timeout(seq));
         });
+        Ok(())
     }
     fn notice(&mut self, target: &Target, text: &str) {
-        self.popup(target, json!({"type":"notice","text":text}), false);
+        if self.popup(target, text, false).is_err() {
+            self.hide()
+        }
+    }
+    fn draw(&mut self) -> Result<()> {
+        let c = if let Some(e) = &self.editor {
+            e.draw(&self.view.pointer)?
+        } else if matches!(self.mode, "bind" | "notice" | "session") {
+            let size = self.view.win.inner_size();
+            let mut c = Canvas::new(size.width, size.height)?;
+            let R(_, _, w, h) = c.bounds();
+            let d = self.view.win.scale_factor() as f32;
+            c.round(c.bounds(), 11. * d, INK, 251);
+            c.round(
+                R(11. * d, h / 2. - 4. * d, 8. * d, 8. * d),
+                4. * d,
+                HOT,
+                255,
+            );
+            let label = |s: &str, limit: f32| {
+                let mut out = String::new();
+                for ch in s.chars() {
+                    if render::width(&out, 14. * d) > limit {
+                        out.push('…');
+                        break;
+                    }
+                    out.push(ch)
+                }
+                out
+            };
+            if self.mode == "session" {
+                let r = R(w - 115. * d, 9. * d, 67. * d, h - 18. * d);
+                c.round(r, 6. * d, HOT, 255);
+                c.label(r, "完成", 15. * d, WHITE);
+                c.text(
+                    P(28. * d, h / 2.),
+                    &label(&self.panel, w - 166. * d),
+                    14. * d,
+                    WHITE,
+                )
+            } else {
+                c.text(
+                    P(30. * d, 23. * d),
+                    if self.mode == "bind" {
+                        "按下新的组合键"
+                    } else {
+                        "RongPin"
+                    },
+                    15. * d,
+                    0xff976b,
+                );
+                c.text(
+                    P(30. * d, 55. * d),
+                    &label(&self.panel, w - 65. * d),
+                    14. * d,
+                    WHITE,
+                );
+                if self.mode == "bind" {
+                    c.text(
+                        P(30. * d, 83. * d),
+                        "支持功能键或组合键，按 Esc 取消",
+                        13. * d,
+                        0xadbacf,
+                    )
+                }
+            }
+            c.label(
+                R(
+                    w - 44. * d,
+                    0.,
+                    44. * d,
+                    if self.mode == "session" { h } else { 42. * d },
+                ),
+                "×",
+                22. * d,
+                WHITE,
+            );
+            c
+        } else {
+            return Ok(());
+        };
+        self.view.paint(c, 255, false)
     }
     fn start(&mut self, kind: String, delay: Duration) {
-        if self.mode != "idle" {
-            return;
-        }
         self.mode = "loading";
         let proxy = self.proxy.clone();
-        let area = capture::desktop();
-        self.screen = area;
+        let screen = capture::desktop();
+        self.screen = screen;
         thread::spawn(move || {
             if !delay.is_zero() {
                 thread::sleep(delay);
             }
-            let shot = capture::grab(area).map(|img| {
-                let windows = capture::windows_on_screen();
-                (
-                    Arc::new(img),
-                    json!({
-                        "type": "screen",
-                        "area": area,
-                        "windows": windows,
-                        "kind": kind
-                    }),
-                )
-            });
-            let _ = proxy.send_event(Msg::Shot(shot));
+            let shot =
+                capture::grab(screen).map(|img| (Arc::new(img), capture::windows_on_screen()));
+            let _ = proxy.send_event(Msg::Shot(kind, shot));
         });
     }
-    fn editor(&mut self, img: Photo, mut data: Value) -> Result<()> {
+    fn file(&mut self, img: Photo) -> Result<()> {
+        self.editor(img, vec![], "file".into())
+    }
+    fn editor(&mut self, img: Photo, windows: Vec<Area>, kind: String) -> Result<()> {
         if self.mode == "idle" {
-            self.screen = capture::desktop();
+            self.screen = capture::desktop()
         }
-        self.mode = "editor";
-        self.view.conceal();
-        let win = &self.view.win;
-        win.set_content_protection(false);
-        #[cfg(windows)]
-        win.set_undecorated_shadow(false);
-        win.set_always_on_top(true);
+        if self.mode == "session" {
+            self.view.conceal()
+        }
+        self.view.win.set_content_protection(false);
         self.view.place(self.screen);
-        if let Ok(pos) = win.cursor_position() {
-            data["cursor"] = json!({"x":pos.x-self.screen.x as f64,"y":pos.y-self.screen.y as f64});
+        if let Ok(pos) = self.view.win.cursor_position() {
+            self.view.pointer.pos = P(
+                pos.x as f32 - self.screen.x as f32,
+                pos.y as f32 - self.screen.y as f32,
+            );
         }
-        if data["type"] == "screen" {
-            data["lastArea"] = json!(self.last_area);
-        }
-        if let Err(e) = self.view.present_image(data, &img) {
+        self.editor = Some(Editor::new(
+            img,
+            self.screen,
+            windows,
+            kind,
+            self.view.win.scale_factor() as _,
+        ));
+        self.mode = "editor";
+        self.view.win.set_cursor_icon(CursorIcon::Crosshair);
+        if let Err(e) = self.draw() {
             self.hide();
             return Err(e);
         }
-        self.original = Some(img);
+        self.view.show(true);
         Ok(())
     }
-    fn pin(
-        &mut self,
-        target: &Target,
-        src: Photo,
-        at: Option<Area>,
-        select_all: bool,
-    ) -> Result<()> {
-        let (w, h) = src.dimensions();
-        let view = View::new(target, &self.proxy, &mut self.ctx, true)?;
-        let m = view.win.primary_monitor().context("找不到显示器")?;
-        let mut scale = (m.size().width as f64 * 0.7 / w as f64)
-            .min(m.size().height as f64 * 0.7 / h as f64)
-            .min(1.);
-        if at.is_some() {
-            scale = 1.0;
-        }
-        let (width, height) = pin_size(w, h, scale);
-        let offset = (self.pins.len() % 6) as i32 * 18;
-        view.place(Area {
-            x: at.map_or(
-                m.position().x + (m.size().width as i32 - width as i32) / 2 + offset,
-                |r| self.screen.x + r.x,
-            ),
-            y: at.map_or(
-                m.position().y + (m.size().height as i32 - height as i32) / 2 + offset,
-                |r| self.screen.y + r.y,
-            ),
-            w: width,
-            h: height,
-        });
-        self.serial += 1;
-        if self.mode == "editor" {
-            self.handoff = Some(view.win.id());
-        }
-        self.pins.insert(
-            view.win.id(),
-            Pin {
-                view,
-                src,
-                serial: self.serial,
-                select_all,
-                lifetime: Arc::new(()),
-                undo: None,
-                w,
-                h,
-                scale,
-                thumbnail: false,
-                through: false,
-                top: true,
-            },
-        );
-        Ok(())
-    }
-    fn remove_pin(&mut self, id: WindowId) {
-        if let Some(p) = self.pins.remove(&id) {
-            if self.handoff != Some(id) {
-                self.last_closed = Some(p.src);
-            }
-        }
-        if self.handoff == Some(id) {
-            self.handoff = None;
-            self.hide();
-        }
-    }
-    fn pin_command(&mut self, id: WindowId, cmd: &str, v: &Value) -> Result<()> {
-        let Some(p) = self.pins.get_mut(&id) else {
-            return Ok(());
-        };
-        match cmd {
-            "replace" | "rotateRight" | "rotateLeft" | "flipX" | "flipY" | "gray" | "invert"
-            | "crop" | "undo" => {
-                p.transform(cmd, v)?;
-                p.lifetime = Arc::new(());
-                self.serial += 1;
-                p.serial = self.serial;
-                p.select_all = false;
-                return self.pin_command(id, "ready", v);
-            }
-            "ready" => {
-                p.view
-                    .present_image(json!({"selectAll":p.select_all}), &p.src)?;
-                self.worker
-                    .send(ocr::Job {
-                        id,
-                        serial: p.serial,
-                        image: Arc::downgrade(&p.src),
-                        lifetime: Arc::downgrade(&p.lifetime),
-                    })
-                    .map_err(|_| anyhow::anyhow!("识别线程已停止"))?;
-            }
-            "display" => {
-                if p.view.reveal(v) && self.handoff == Some(id) {
-                    // Keep the frozen selection underneath until the visible
-                    // WebView has had a chance to submit its first frame.
-                    p.view.send(json!({"shown":true}));
-                }
-            }
-            "painted" if self.handoff == Some(id) => {
-                self.handoff = None;
-                #[cfg(windows)]
-                unsafe {
-                    let _ = DwmFlush();
-                }
-                self.hide();
-            }
-            "decodeError" => {
-                self.pins.remove(&id);
-                if self.handoff == Some(id) {
-                    self.handoff = None;
-                }
-                anyhow::bail!("贴图加载失败，请重试");
-            }
-            "close" => {
-                if v["destroy"] == true {
-                    self.pins.remove(&id);
-                }
-                self.remove_pin(id);
-            }
-            "edit" if self.mode == "idle" => {
-                let img = p.src.clone();
-                self.editor(img, json!({"type":"image"}))?;
-            }
-            "quickSave" => {
-                if media::quick_save(&mut self.quick_dir, &p.src)? {
-                    p.view.send(json!({"tip":"已保存到快速保存目录"}));
-                }
-            }
-            "drag" => {
-                let _ = p.view.win.drag_window();
-            }
-            "zoom" | "reset" | "thumb" | "nudge" | "through" | "top" => p.control(cmd, v)?,
-            "copy" => {
-                media::copy(&p.src)?;
-                p.view.send(json!({"tip":"已复制"}));
-            }
-            "save" => {
-                media::save(&p.view.win, &p.src)?;
-            }
-            "copyText" => {
-                if let Some(text) = v["text"].as_str().filter(|s| !s.is_empty()) {
-                    arboard::Clipboard::new()?.set_text(text.to_owned())?;
-                    p.view.send(json!({"tip":"文字已复制"}));
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    fn begin_session(&mut self, kind: String, v: &Value) -> Result<()> {
-        ensure!(self.mode == "editor", "请先选择截图区域");
-        let mut a: Area = serde_json::from_value(v["area"].clone())?;
+    fn begin_session(&mut self, kind: String, mut a: Area) -> Result<()> {
         a.x += self.screen.x;
         a.y += self.screen.y;
         ensure!(a.w >= 8 && a.h >= 8, "选区过小");
@@ -565,7 +317,8 @@ impl App {
         self.view.conceal();
         let win = &self.view.win;
         self.mode = "session";
-        self.original = None;
+        self.editor = None;
+        win.set_cursor_icon(CursorIcon::Default);
         win.set_content_protection(true);
         let s = win.scale_factor();
         let (w, h) = ((394. * s) as u32, (58. * s) as u32);
@@ -584,14 +337,21 @@ impl App {
             w,
             h,
         });
-        self.view.present(json!({"type":"session","kind":kind}));
+        self.panel = if kind == "scroll" {
+            "请缓慢向下滚动"
+        } else {
+            "准备录制"
+        }
+        .into();
+        self.draw()?;
+        self.view.show(false);
         let (tx, rx) = mpsc::channel();
         self.stop = Some(tx);
         let p = self.proxy.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(320));
             let report = |text: String| {
-                let _ = p.send_event(Msg::Reply(json!({"type":"progress","text":text})));
+                let _ = p.send_event(Msg::Progress(text));
             };
             let result = if kind == "scroll" {
                 session::scroll(a, rx, report)
@@ -607,10 +367,82 @@ impl App {
             let _ = tx.send(save);
         }
     }
+    fn output(&mut self, target: &Target, cmd: &str) -> Result<()> {
+        if cmd == "close" {
+            self.hide();
+            return Ok(());
+        }
+        if matches!(cmd, "older" | "newer") {
+            let prev = cmd == "older";
+            let i = match self.recent_index {
+                None if prev => 0,
+                Some(n) if prev => n + 1,
+                Some(n) if n > 0 => n - 1,
+                _ => self.history.len(),
+            };
+            if let Some(src) = self.history.get(i).cloned() {
+                self.recent_index = Some(i);
+                self.file(src)?;
+            } else if let Some(e) = &mut self.editor {
+                e.tip = "没有更多记录".into();
+            }
+            return Ok(());
+        }
+        let Some(e) = self.editor.as_mut() else {
+            return Ok(());
+        };
+        if e.area.is_none() {
+            return Ok(());
+        }
+        e.finish();
+        if matches!(cmd, "gif" | "mp4" | "scroll") {
+            let a = e.area.unwrap().area();
+            return self.begin_session(cmd.to_owned(), a);
+        }
+        let (src, at) = e.export()?;
+        match cmd {
+            "pin" | "ocr" => {
+                self.pin(target, src.clone(), at, cmd == "ocr")?;
+                #[cfg(windows)]
+                unsafe {
+                    let _ = DwmFlush();
+                }
+            }
+            "copy" => media::copy(&src)?,
+            "quickSave" => {
+                if !media::quick_save(&mut self.quick_dir, &src)? {
+                    return Ok(());
+                }
+            }
+            "save" => {
+                if !media::save(&self.view.win, &src)? {
+                    return Ok(());
+                }
+            }
+            _ => return Ok(()),
+        }
+        self.hide();
+        if at.is_some() {
+            self.last_area = at
+        }
+        if cmd == "quickSave" {
+            self.notice(target, "已保存到快速保存目录");
+        }
+        self.history.retain(|s| s != &src);
+        self.history.insert(0, src);
+        self.history.truncate(5);
+        while self.history.len() > 1
+            && self.history.iter().map(|s| s.len()).sum::<usize>() > 75_000_000
+        {
+            self.history.pop();
+        }
+        self.tray.history(&self.history)?;
+        Ok(())
+    }
     fn handle(&mut self, msg: Msg, target: &Target, flow: &mut ControlFlow) -> Result<()> {
         let via_hotkey = matches!(&msg, Msg::Hotkey(_));
-        let (id, v) = match msg {
-            Msg::Command(id, v) => (id, v),
+        let name = match msg {
+            Msg::Command(cmd) => cmd,
             Msg::RetryKeys => {
                 if self.keys.retry() {
                     self.tray.refresh(&self.keys);
@@ -627,10 +459,9 @@ impl App {
                 return Ok(());
             }
             Msg::Recognized(id, serial, result) => {
-                if let Some(pin) = self.pins.get(&id).filter(|p| p.serial == serial) {
-                    match result {
-                        Ok(lines) => pin.view.send(json!({"lines":lines})),
-                        Err(e) => pin.view.send(json!({"error":format!("{e:#}")})),
+                if let Some(pin) = self.pins.get_mut(&id).filter(|p| p.serial == serial) {
+                    if pin.recognized(result)? {
+                        self.pins.remove(&id);
                     }
                 }
                 return Ok(());
@@ -639,29 +470,28 @@ impl App {
                 if self.mode == "bind" {
                     return Ok(());
                 }
-                let Some(name) = self.keys.action(code) else {
+                let Some(cmd) = self.keys.action(code) else {
                     return Ok(());
                 };
-                (None, json!({"cmd":name}))
+                cmd.into()
             }
-            Msg::Shot(result) => {
+            Msg::Shot(kind, result) => {
                 if self.mode == "loading" {
-                    let (img, data) = result?;
-                    self.editor(img, data)?;
+                    let (src, windows) = result?;
+                    self.editor(src, windows, kind)?
                 }
                 return Ok(());
             }
-            Msg::Reply(data) => {
-                self.view.send(data);
+            Msg::Progress(text) => {
+                self.panel = text;
+                self.view.win.request_redraw();
                 return Ok(());
             }
             Msg::Done(result) => {
                 self.stop = None;
                 match result? {
                     session::Output::Cancelled => self.hide(),
-                    session::Output::Image(img) => {
-                        self.editor(Arc::new(img), json!({"type":"image"}))?
-                    }
+                    session::Output::Image(img) => self.file(Arc::new(img))?,
                     session::Output::File(path) => {
                         self.hide();
                         let ext = path.extension().unwrap().to_string_lossy();
@@ -687,48 +517,21 @@ impl App {
                 return Ok(());
             }
         };
-        let cmd = v["cmd"].as_str().unwrap_or("");
-        if let Some(id) = id.filter(|&id| id != self.view.win.id()) {
-            if let Err(e) = self.pin_command(id, cmd, &v) {
-                if cmd == "ready" {
-                    self.pins.remove(&id);
-                    if self.handoff == Some(id) {
-                        self.handoff = None;
-                    }
-                    return Err(e);
-                }
-                if let Some(p) = self.pins.get(&id) {
-                    p.view.send(json!({"tip":format!("{e:#}")}));
-                } else {
-                    return Err(e);
-                }
-            }
-            #[cfg(feature = "pin-demo")]
-            if cmd == "close" && self.pins.is_empty() {
-                *flow = ControlFlow::Exit;
+        let cmd = name.as_str();
+        if let Some(cmd) = cmd.strip_prefix("pin:") {
+            if let Some(id) = self.menu_pin.take() {
+                self.pin_command(id, cmd, target)?
             }
             return Ok(());
         }
-        if cmd == "display" {
-            if id == Some(self.view.win.id()) {
-                self.view.reveal(&v);
-            }
-            return Ok(());
+        if matches!(self.mode, "notice" | "bind") {
+            self.hide()
         }
-        if self.mode == "notice" && cmd != "cancel" {
-            self.hide();
-        }
-        if self.mode == "bind" && id.is_none() && cmd != "quit" {
-            self.hide();
-        }
-        if id.is_none()
-            && !matches!(self.mode, "idle" | "init")
-            && !matches!(cmd, "quit" | "closePins")
-        {
+        if self.mode != "idle" && !matches!(cmd, "quit" | "closePins") {
             if self.mode == "session" && matches!(cmd, "scroll" | "record") {
-                self.stop(true);
+                self.stop(true)
             } else if self.mode == "editor" && cmd == "clipPin" {
-                self.view.send(json!({"type":"pinSelection"}));
+                self.output(target, "pin")?
             }
             return Ok(());
         }
@@ -737,12 +540,12 @@ impl App {
                 .and_then(|s| s.parse::<usize>().ok())
         };
         if let Some(i) = index("bind").filter(|&i| i < keys::ACTIONS.len()) {
-            self.popup(
+            self.binding = i;
+            return self.popup(
                 target,
-                json!({"type":"bind","i":i,"label":tray::LABELS[i],"key":self.keys.label(i)}),
+                &format!("{}    {}", tray::LABELS[i], self.keys.label(i)),
                 true,
             );
-            return Ok(());
         }
         if let Some(i) = index("delay") {
             self.tray.set_delay(i);
@@ -751,53 +554,11 @@ impl App {
         if let Some(i) = index("recent") {
             if let Some(src) = self.history.get(i) {
                 self.recent_index = Some(i);
-                self.editor(src.clone(), json!({"type":"image"}))?;
+                self.file(src.clone())?
             }
             return Ok(());
         }
-
         match cmd {
-            "ready" => {
-                if self.mode == "init" {
-                    self.hide();
-                    if self.keys.has_conflict() {
-                        self.retry_later();
-                    }
-                    #[cfg(feature = "pin-demo")]
-                    {
-                        let img = image::load_from_memory(include_bytes!("../tests/ocr.png"))?
-                            .into_rgba8();
-                        self.editor(Arc::new(img), json!({"type":"image"}))?;
-                    }
-                }
-            }
-            "key" => {
-                self.keys.update(
-                    v["i"].as_u64().context("无效快捷键")? as usize,
-                    v["key"].as_str().unwrap_or(""),
-                )?;
-                self.tray.refresh(&self.keys);
-                self.notice(target, "快捷键已更新");
-            }
-            "cancel" => {
-                self.hide();
-                #[cfg(feature = "pin-demo")]
-                if self.pins.is_empty() {
-                    *flow = ControlFlow::Exit;
-                }
-            }
-            "cursor" if self.mode == "editor" => {
-                if let Ok(pos) = target.cursor_position() {
-                    let delta = |key: &str| v[key].as_i64().unwrap_or(0).clamp(-1, 1) as f64;
-                    let _ = self.view.win.set_cursor_position(PhysicalPosition::new(
-                        pos.x - self.screen.x as f64 + delta("x"),
-                        pos.y - self.screen.y as f64 + delta("y"),
-                    ));
-                }
-            }
-            "drag" => {
-                let _ = self.view.win.drag_window();
-            }
             "quit" => {
                 if self.mode == "session" {
                     self.stop(true);
@@ -815,7 +576,10 @@ impl App {
             "unlock" => {
                 for p in self.pins.values_mut() {
                     if p.through {
-                        p.control("through", &Value::Null)?;
+                        p.through = false;
+                        #[cfg(not(windows))]
+                        p.view.win.set_ignore_cursor_events(false)?;
+                        p.draw()?;
                     }
                 }
             }
@@ -829,25 +593,7 @@ impl App {
                     self.quick_dir = Some(dir);
                 }
             }
-            "history" if self.mode == "editor" => {
-                let prev = v["older"] == true;
-                let i = match self.recent_index {
-                    None if prev => 0,
-                    Some(n) if prev => n + 1,
-                    Some(n) if n > 0 => n - 1,
-                    _ => self.history.len(),
-                };
-                if let Some(src) = self.history.get(i).cloned() {
-                    self.recent_index = Some(i);
-                    self.editor(src, json!({"type":"image"}))?;
-                } else {
-                    self.view.send(json!({"type":"tip","text":"没有更多记录"}));
-                }
-            }
             "closePins" => {
-                if self.handoff.is_some() {
-                    self.hide();
-                }
                 self.pins.clear();
                 self.last_closed = None;
             }
@@ -871,74 +617,150 @@ impl App {
                     if cmd == "openPin" {
                         self.pin(target, uri, None, false)?;
                     } else {
-                        self.editor(uri, json!({"type":"image"}))?;
+                        self.file(uri)?;
                     }
                 }
             }
-            "paste" => self.editor(Arc::new(media::clipboard()?), json!({"type":"image"}))?,
+            "paste" => self.file(Arc::new(media::clipboard()?))?,
             "clipPin" => self.paste_pin(target)?,
-            "cardError" => anyhow::bail!("便签内容太长，请分段复制"),
-            "card" if id == Some(self.view.win.id()) && self.mode == "idle" => {
-                self.pin(
-                    target,
-                    Arc::new(media::decode(v["src"].as_str().context("便签生成失败")?)?),
-                    None,
-                    false,
-                )?;
-            }
-            "session" => {
-                self.begin_session(v["kind"].as_str().unwrap_or("scroll").to_string(), &v)?
-            }
-            "stop" => self.stop(v["save"].as_bool().unwrap_or(false)),
-            "color" => {
-                arboard::Clipboard::new()?.set_text(v["text"].as_str().unwrap_or(""))?;
-                self.hide();
-            }
-            "pin" | "pickText" | "copy" | "save" | "quickSave" => {
-                if self.mode != "editor" || v["frame"].as_u64() != Some(self.view.frame) {
-                    return Ok(());
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn input(&mut self, id: WindowId, event: WindowEvent<'_>, target: &Target) -> Result<()> {
+        if id != self.view.win.id() {
+            if let Some(p) = self.pins.get_mut(&id) {
+                if let Some(input) = p.view.pointer.event(event) {
+                    let r = p
+                        .input(input)
+                        .and_then(|cmd| self.pin_command(id, cmd, target));
+                    if let Err(e) = r {
+                        if let Some(p) = self.pins.get_mut(&id) {
+                            p.note(&format!("{e:#}"))
+                        }
+                    }
                 }
-                let area: Area = serde_json::from_value(v["area"].clone())?;
-                let at = if v["file"] == true { None } else { Some(area) };
-                let src = if let Some(s) = v["src"].as_str() {
-                    Arc::new(media::decode(s)?)
-                } else {
-                    media::crop(self.original.as_ref().context("原图已释放")?, area)?
-                };
-                if cmd == "pin" || cmd == "pickText" {
-                    self.pin(target, src.clone(), at, cmd == "pickText")?;
-                } else if cmd == "copy" {
-                    media::copy(&src)?;
-                } else if !(if cmd == "quickSave" {
-                    media::quick_save(&mut self.quick_dir, &src)?
-                } else {
-                    media::save(&self.view.win, &src)?
-                }) {
-                    self.view.send(json!({"type":"abort"}));
-                    return Ok(());
+            }
+            return Ok(());
+        }
+        let Some(input) = self.view.pointer.event(event) else {
+            return Ok(());
+        };
+        let ptr = &self.view.pointer;
+        let right = self.view.win.inner_size().width as f32 - ptr.pos.0;
+        let d = self.view.win.scale_factor() as f32;
+        match self.mode {
+            "editor" => {
+                let cmd = self
+                    .editor
+                    .as_mut()
+                    .unwrap()
+                    .input(input, &self.view, self.last_area)?;
+                self.view.win.request_redraw();
+                if !cmd.is_empty() {
+                    self.output(target, cmd)?
                 }
-                if self.handoff.is_none() {
+            }
+            "session" => match input {
+                Input::Down(MouseButton::Left, _) if right < 115. * d => self.stop(right > 46. * d),
+                Input::Down(MouseButton::Left, _) => {
+                    let _ = self.view.win.drag_window();
+                }
+                Input::Key(KeyCode::Escape, _) => self.stop(false),
+                Input::Close | Input::Key(KeyCode::Enter, _) => self.stop(true),
+                _ => {}
+            },
+            "bind" => match input {
+                Input::Close | Input::Key(KeyCode::Escape, _) => self.hide(),
+                Input::Down(_, _) if right < 46. * d => self.hide(),
+                Input::Key(k, _) => {
+                    use KeyCode::*;
+                    if matches!(
+                        k,
+                        ControlLeft
+                            | ControlRight
+                            | ShiftLeft
+                            | ShiftRight
+                            | AltLeft
+                            | AltRight
+                            | SuperLeft
+                            | SuperRight
+                    ) {
+                        return Ok(());
+                    }
+                    let mut name = String::new();
+                    if ptr.mods.control_key() {
+                        name.push_str("Ctrl+")
+                    }
+                    if ptr.shift() {
+                        name.push_str("Shift+")
+                    }
+                    if ptr.alt() {
+                        name.push_str("Alt+")
+                    }
+                    if ptr.mods.super_key() {
+                        name.push_str("Super+")
+                    }
+                    let key = format!("{k:?}");
+                    name.push_str(
+                        key.strip_prefix("Key")
+                            .or_else(|| key.strip_prefix("Digit"))
+                            .unwrap_or(&key),
+                    );
+                    self.keys.update(self.binding, &name)?;
+                    self.tray.refresh(&self.keys);
                     self.hide();
+                    self.notice(target, "快捷键已更新")
                 }
-                if at.is_some() {
-                    self.last_area = at;
-                }
-                if cmd == "quickSave" {
-                    self.notice(target, "已保存到快速保存目录");
-                }
-                self.history.retain(|s| s != &src);
-                self.history.insert(0, src);
-                self.history.truncate(5);
-                while self.history.len() > 1
-                    && self.history.iter().map(|s| s.len()).sum::<usize>() > 75_000_000
-                {
-                    self.history.pop();
-                }
-                self.tray.history(&self.history)?;
+                _ => {}
+            },
+            "notice" if matches!(input, Input::Close | Input::Down(..) | Input::Key(..)) => {
+                self.hide()
             }
             _ => {}
         }
         Ok(())
+    }
+    fn event(
+        &mut self,
+        event: Event<'_, Msg>,
+        target: &Target,
+        flow: &mut ControlFlow,
+    ) -> Result<()> {
+        match event {
+            Event::UserEvent(msg) => self.handle(msg, target, flow)?,
+            Event::WindowEvent {
+                window_id, event, ..
+            } => self.input(window_id, event, target)?,
+            Event::RedrawRequested(id) => {
+                if id == self.view.win.id() {
+                    self.draw()?
+                } else if let Some(p) = self.pins.get_mut(&id) {
+                    p.draw()?
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn timers(&mut self, flow: &mut ControlFlow) {
+        if matches!(flow, ControlFlow::ExitWithCode(_)) {
+            return;
+        }
+        let now = Instant::now();
+        let mut next = None;
+        for p in self.pins.values_mut() {
+            if let Some((t, _)) = p.tip {
+                if t <= now {
+                    p.tip = None;
+                    p.view.win.request_redraw()
+                } else if next.is_none_or(|n| t < n) {
+                    next = Some(t)
+                }
+            }
+        }
+        *flow = next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
     }
 }
 fn pin_size(w: u32, h: u32, s: f64) -> (u32, u32) {
@@ -972,7 +794,6 @@ fn run() -> Result<()> {
     let dir =
         PathBuf::from(std::env::var_os("HOME").context("HOME 未设置")?).join(".config/RongPin");
     fs::create_dir_all(&dir)?;
-    let mut ctx = WebContext::new(Some(dir.join("WebView")));
     let keys = keys::Keys::new(dir)?;
     let p = proxy.clone();
     GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
@@ -980,15 +801,17 @@ fn run() -> Result<()> {
             let _ = p.send_event(Msg::Hotkey(e.id));
         }
     }));
-    let view = View::new(&ev, &proxy, &mut ctx, false)?;
+    let view = View::new(&ev, false)?;
     let mut app = App {
         view,
-        ctx,
+
         tray: tray::Tray::new(&proxy, &keys)?,
         worker: ocr::worker(proxy.clone()),
         serial: 0,
         history: vec![],
-        original: None,
+        editor: None,
+        panel: String::new(),
+        binding: 0,
         last_area: None,
         last_closed: None,
         quick_dir: None,
@@ -996,45 +819,34 @@ fn run() -> Result<()> {
         timeout: 0,
         keys,
         pins: HashMap::new(),
-        handoff: None,
+        menu_pin: None,
 
         proxy,
-        mode: "init",
-
+        mode: "idle",
         stop: None,
         screen: capture::desktop(),
     };
+    if app.keys.has_conflict() {
+        app.retry_later()
+    }
+    #[cfg(feature = "pin-demo")]
+    app.file(Arc::new(
+        image::load_from_memory(include_bytes!("../tests/ocr.png"))?.into_rgba8(),
+    ))?;
     ev.run(move |event, target, flow| {
-        *flow = ControlFlow::Wait;
-        match event {
-            Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                window_id,
-                ..
-            } => {
-                if window_id == app.view.win.id() {
-                    if app.mode == "session" {
-                        app.stop(true);
-                    } else {
-                        app.hide();
-                    }
-                } else {
-                    app.remove_pin(window_id);
-                }
+        if let Err(e) = app.event(event, target, flow) {
+            if let Some(ed) = app.editor.as_mut() {
+                ed.tip = format!("{e:#}");
+                app.view.win.request_redraw()
+            } else if app.mode == "session" && app.stop.is_some() {
+                app.panel = format!("{e:#}");
+                app.view.win.request_redraw()
+            } else {
+                app.hide();
+                app.notice(target, &format!("{e:#}"))
             }
-            Event::UserEvent(msg) => {
-                if let Err(e) = app.handle(msg, target, flow) {
-                    if app.mode == "editor" || (app.mode == "session" && app.stop.is_some()) {
-                        app.view
-                            .send(json!({"type":"error","text":format!("{e:#}")}));
-                    } else {
-                        app.hide();
-                        app.notice(target, &format!("{e:#}"));
-                    }
-                }
-            }
-            _ => {}
         }
+        app.timers(flow)
     })
 }
 fn main() {

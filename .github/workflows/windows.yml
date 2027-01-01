@@ -28,12 +28,8 @@ jobs:
         shell: pwsh
         run: rustup toolchain install (Get-Content rust-toolchain -Raw).Trim() --profile minimal --component rustfmt --component clippy
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-
-      - name: Check formatting and UI interactions
-        run: cargo fmt --all -- --check && node tests/pin.cjs && node tests/presentation.cjs
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
 
       - name: Build and test with the bundled OCR models
         run: cargo build --locked --release && cargo test --locked --release --workspace
@@ -49,3 +45,25 @@ jobs:
           path: target/RongPin-*-windows-x64.zip
           archive: false
           if-no-files-found: error
+
+  portability:
+    name: Compile on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Linux desktop headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libdbus-1-dev libxcb1-dev libxrandr-dev
+      - name: Check the native desktop application
+        run: |
+          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
+          cargo check --locked --workspace

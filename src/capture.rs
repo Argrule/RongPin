@@ -2,7 +2,6 @@
 use anyhow::bail;
 use anyhow::{ensure, Result};
 use image::RgbaImage;
-use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use windows::Win32::{
     Foundation::{HWND, LPARAM, RECT},
@@ -10,7 +9,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug)]
 pub struct Area {
     pub x: i32,
     pub y: i32,

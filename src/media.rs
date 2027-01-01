@@ -1,7 +1,6 @@
 use crate::capture::Area;
 use anyhow::{ensure, Context, Result};
 use arboard::{Clipboard, ImageData};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{
     codecs::png::{CompressionType, FilterType, PngEncoder},
     ImageEncoder, RgbaImage,
@@ -32,49 +31,6 @@ pub fn crop(img: &Photo, r: Area) -> Result<Photo> {
     ))
 }
 
-// WebView2 receives a read-only mapping. The host never mutates it after posting.
-#[cfg(windows)]
-pub fn share(web: &wry::WebView, img: &RgbaImage, data: &serde_json::Value) -> Result<()> {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Environment12, ICoreWebView2_17, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY,
-    };
-    use windows::core::{Interface, HSTRING};
-    use wry::WebViewExtWindows;
-    let env = web.environment().cast::<ICoreWebView2Environment12>()?;
-    let meta = HSTRING::from(data.to_string());
-    unsafe {
-        let core = web
-            .controller()
-            .CoreWebView2()?
-            .cast::<ICoreWebView2_17>()?;
-        let shared = env.CreateSharedBuffer(img.len() as u64)?;
-        let mut ptr = std::ptr::null_mut();
-        shared.Buffer(&mut ptr)?;
-        ensure!(!ptr.is_null(), "无法映射像素缓冲区");
-        // The fresh mapping has exactly img.len() writable bytes and cannot alias the image.
-        std::ptr::copy_nonoverlapping(img.as_ptr(), ptr, img.len());
-        core.PostSharedBufferToScript(&shared, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, &meta)?;
-    }
-    Ok(())
-}
-
-pub fn encode(img: &RgbaImage) -> Result<String> {
-    let mut buf = Vec::new();
-    PngEncoder::new_with_quality(&mut buf, CompressionType::Fast, FilterType::Sub).write_image(
-        img,
-        img.width(),
-        img.height(),
-        image::ExtendedColorType::Rgba8,
-    )?;
-    Ok(format!("data:image/png;base64,{}", STANDARD.encode(buf)))
-}
-pub fn decode(s: &str) -> Result<RgbaImage> {
-    let bytes = STANDARD.decode(
-        s.strip_prefix("data:image/png;base64,")
-            .context("图片格式无效")?,
-    )?;
-    Ok(image::load_from_memory(&bytes)?.into_rgba8())
-}
 pub fn clipboard() -> Result<RgbaImage> {
     let mut board = Clipboard::new()?;
     let data = board
@@ -199,9 +155,4 @@ fn native_crop() {
     ] {
         assert!(crop(&img, r).is_err());
     }
-}
-#[test]
-fn round_trip() {
-    let img = RgbaImage::from_pixel(31, 23, image::Rgba([220, 1, 121, 255]));
-    assert_eq!(img, decode(&encode(&img).unwrap()).unwrap());
 }
