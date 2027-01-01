@@ -2,21 +2,12 @@
 const $ = (id) => document.getElementById(id)
 const send = (cmd, extra = {}) => window.ipc.postMessage(JSON.stringify({ cmd, ...extra }))
 const paths = {
-  logo: 'M9 4H6Q4 4 4 6V9M15 4H18Q20 4 20 6V9M20 15V18Q20 20 18 20H15M9 20H6Q4 20 4 18V15 M12 10a2 2 0 1 1 0 4 2 2 0 1 1 0-4',
   scan: 'M8 3H5Q3 3 3 5V8M16 3H19Q21 3 21 5V8M21 16V19Q21 21 19 21H16M8 21H5Q3 21 3 19V16M7 12H17',
   ocr: 'M8 3H3V8M16 3H21V8M21 16V21H16M8 21H3V16M8 8H16M12 8V17M10 17H14',
-  settings:
-    'M10 2h4l.7 2.8 2 .9 2.6-1.1 2 3.5-2.1 2v3.6l2.1 2-2 3.5-2.6-1-2 .9L14 22h-4l-.8-2.9-2-.9-2.6 1-2-3.5 2.1-2v-3.6l-2.1-2 2-3.5 2.6 1.1 2-.9ZM12 8.6a3.4 3.4 0 1 0 .01 0',
   close: 'M5 5L19 19M19 5L5 19',
-  minus: 'M5 12H19',
-  screen: 'M4 4H20Q22 4 22 6V16H2V6Q2 4 4 4M12 16V20M7 20H17',
   pin: 'M13 3L21 11 18 12 14 16 14 20 4 10 8 10 12 6ZM9 15L3 21',
   scroll: 'M5 8V3H19V8M19 16V21H5V16M9 9L12 6 15 9M12 6V18M9 15L12 18 15 15',
   video: 'M4 5H14Q16 5 16 7V17Q16 19 14 19H4Q2 19 2 17V7Q2 5 4 5M16 10L22 6V18L16 14',
-  folder: 'M3 18V5H9L11 8H20V11M3 19L6 11H22L19 19Z',
-  paste: 'M9 5H5V21H19V5H15M9 3H15V7H9ZM9 12H15M9 16H14',
-  timer: 'M12 6a8 8 0 1 0 .01 0M12 10V14L15 16M9 2H15M18 7L20 5',
-  image: 'M3 4H21V20H3ZM3 16L9 10 15 16 18 13 21 16M16 9h.1',
   box: 'M3 5H21V19H3Z',
   ellipse: 'M12 4a10 8 0 1 0 .01 0',
   arrow: 'M4 20L20 4M9 4H20V15',
@@ -26,121 +17,26 @@ const paths = {
   undo: 'M4 10H14Q20 10 20 16V19M10 4L4 10 10 16',
   redo: 'M20 10H10Q4 10 4 16V19M14 4L20 10 14 16',
   save: 'M12 3V15M7 10L12 15 17 10M4 15V20H20V15',
-  copy: 'M8 8H21V21H8ZM4 16H3V3H16V4',
   check: 'M4 12L9 17 20 6',
   move: 'M12 2V22M2 12H22M9 5L12 2 15 5M9 19L12 22 15 19M5 9L2 12 5 15M19 9L22 12 19 15',
 }
 const icon = (k) =>
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="' +
-  (k === 'logo' ? 2.5 : 1.8) +
+  1.8 +
   '"><path d="' +
   paths[k] +
   '"/></svg>'
 document.querySelectorAll('[data-i]').forEach((e) => (e.innerHTML = icon(e.dataset.i)))
-for (const [start, end, y] of [
-  [598, 708, 145],
-  [357, 415, 133],
-]) {
-  for (let x = start; x < end; x += 5) {
-    const f = (x - start) / (end - start),
-      s = (start === 598 ? f : 1 - f) * (0.4 + Math.sin(x * 22) * 0.35 + 1.4) + 0.17
-    $('trees').insertAdjacentHTML(
-      'beforeend',
-      '<use href="#fir" transform="translate(' +
-        x +
-        ' ' +
-        (y - (start === 598 ? f : 1 - f) * 23 - 29 * s) +
-        ') scale(' +
-        s +
-        ')" fill="#143f40"/>',
-    )
-  }
-}
 let timer,
-  config,
-  listen = -1,
-  video = true,
-  recent = [],
   pending = null,
-  token = 0
+  listen = -1
 function tip(text) {
   const el = $('toast')
-  ;($('prefs').open ? $('prefs') : document.body).append(el)
   el.textContent = text
   el.hidden = false
   clearTimeout(timer)
   timer = setTimeout(() => (el.hidden = true), 2700)
 }
-function applyKeys() {
-  document.querySelectorAll('[data-k]').forEach((el) => {
-    const i = +el.dataset.k
-    el.textContent = config.live[i] ? config.keys[i] : '快捷键冲突'
-  })
-  $('full').title = config.live[3] ? config.keys[3] : '快捷键冲突'
-  const ok = config.live.every(Boolean)
-  $('status').textContent = ok ? '快捷键已就绪' : '快捷键冲突，点击设置更改'
-  document.querySelector('footer .dot').style.background = ok ? '' : '#ed7331'
-  $('keyList').replaceChildren()
-  ;['区域截图', '文字识别', '剪贴板贴图', '全屏截图'].forEach((label, i) => {
-    let row = document.createElement('div')
-    row.className = 'row'
-    row.textContent = label
-    row.insertAdjacentHTML('beforeend', '<div class="fill"></div><button></button>')
-    let btn = row.lastChild
-    btn.textContent = i === listen ? '请按组合键' : config.keys[i] + (config.live[i] ? '' : ' · 冲突')
-    btn.classList.toggle('listening', i === listen)
-    btn.onclick = () => {
-      listen = i
-      applyKeys()
-    }
-    $('keyList').append(row)
-  })
-}
-function historyView() {
-  $('history').replaceChildren()
-  $('count').textContent = recent.length
-  $('clear').hidden = !recent.length
-  if (!recent.length)
-    $('history').innerHTML = '<div class="empty">' + icon('image') + '本次运行的截图会显示在这里</div>'
-  for (const src of recent) {
-    const b = document.createElement('button'),
-      img = new Image()
-    img.src = src
-    b.append(img)
-    b.title = '重新编辑'
-    b.onclick = () => send('edit', { src })
-    $('history').append(b)
-  }
-}
-function remember(src) {
-  if (!src) return
-  recent = [src, ...recent.filter((item) => item !== src)].slice(0, 5)
-  while (recent.length > 1 && recent.reduce((n, s) => n + s.length, 0) > 75000000) recent.pop()
-  historyView()
-}
-historyView()
-$('clear').onclick = () => {
-  recent = []
-  historyView()
-}
-$('settings').onclick = $('status').onclick = () => {
-  $('prefs').showModal()
-}
-$('dismiss').onclick = () => $('prefs').close()
-$('prefs').onclose = () => {
-  listen = -1
-  applyKeys()
-  $('toast').hidden = true
-}
-document.querySelectorAll('[data-start]').forEach(
-  (el) =>
-    (el.onclick = () => {
-      if (el.dataset.start === 'record' && !video)
-        return tip('录制需要 FFmpeg，请把 ffmpeg.exe 放在程序旁边')
-      send(el.dataset.start, { delay: +$('delay').value })
-    }),
-)
-document.querySelectorAll('[data-cmd]').forEach((el) => (el.onclick = () => send(el.dataset.cmd)))
 document.querySelectorAll('.drag').forEach(
   (el) =>
     (el.onmousedown = (e) => {
@@ -153,15 +49,13 @@ document.oncontextmenu = (e) => {
 window.ondragover = (e) => e.preventDefault()
 window.ondrop = (e) => e.preventDefault()
 function page(which) {
-  for (const name of ['home', 'editor', 'session']) $(name).hidden = name !== which
+  for (const name of ['editor', 'session', 'popup']) $(name).hidden = name !== which
   $('toast').hidden = true
-  if ($('prefs').open) $('prefs').close()
 }
 const cv = $('canvas'),
   ctx = cv.getContext('2d'),
   tools = $('tools'),
   opts = $('options'),
-  panel = $('panel'),
   label = $('label')
 let img = null,
   mode = '',
@@ -218,7 +112,6 @@ function arrange() {
   }
   draw()
   positionTools()
-  if (!panel.hidden) placePanel()
 }
 onresize = () => {
   if (!$('editor').hidden && img) arrange()
@@ -235,7 +128,7 @@ function screen(v) {
     redo = []
     tool = ''
     pending = null
-    token++
+
     windows = (v.windows || []).map((r) => {
       let x = r.x - v.area.x,
         y = r.y - v.area.y
@@ -246,12 +139,14 @@ function screen(v) {
     })
     tools.replaceChildren()
     opts.replaceChildren()
-    label.hidden = panel.hidden = true
-    $('preset').value = 'auto'
+    label.hidden = true
     $('loupe').style.display = 'none'
     $('help').textContent =
-      { ocr: '框选文字后自动识别', scroll: '框选滚动区域，避开固定栏', record: '框选录制区域' }[mode] ||
-      '拖动框选 · 单击窗口 · Ctrl + A 全屏 · C 取色 · Esc 取消'
+      {
+        ocr: '框选后直接贴图取字 · Ctrl + C 复制',
+        scroll: '框选滚动区域，避开固定栏',
+        record: '框选录制区域',
+      }[mode] || '拖动框选 · 单击窗口 · Ctrl + A 全屏 · C 取色 · Esc 取消'
     if (file || mode === 'full') {
       box = whole()
       $('help').textContent = ''
@@ -260,7 +155,6 @@ function screen(v) {
     if (file && img.height > img.width * 2) tip('滚轮缩放 · 按住 Alt 拖动查看长图')
     arrange()
     send('display')
-    if (v.ocr) recognize()
   }
   source.onerror = () => {
     send('cancel')
@@ -462,7 +356,7 @@ function toolbar() {
   toolButton(tools, 'undo', '撤销  Ctrl+Z', undo).disabled = !marks.length
   toolButton(tools, 'redo', '重做  Ctrl+Y', redoMark).disabled = !redo.length
   separator()
-  toolButton(tools, 'ocr', '文字识别  O', recognize)
+  toolButton(tools, 'ocr', '贴图并全选文字  O', recognize)
   if (!file && !marks.length && !writing) {
     toolButton(tools, 'scroll', '滚动长截图', () => {
       mode = 'scroll'
@@ -544,54 +438,15 @@ function output(cmd) {
   if (pending || !box) return
   try {
     pending = extract()
-    send(cmd, { src: pending, area: cmd === 'pin' && !file ? box : null })
+    send(cmd, { src: pending, area: (cmd === 'pin' || cmd === 'pickText') && !file ? box : null })
   } catch (e) {
     pending = null
     tip(e.message)
   }
 }
-function placePanel() {
-  const f = cssRect(box),
-    w = panel.offsetWidth
-  float(
-    panel,
-    f.x + f.w + w + 16 < innerWidth ? f.x + f.w + 14 : f.x > w + 20 ? f.x - w - 14 : innerWidth - w - 20,
-    (innerHeight - panel.offsetHeight) / 2,
-  )
-}
 function recognize() {
-  if (!box) return
-  let src
-  try {
-    src = extract()
-  } catch (e) {
-    return tip(e.message)
-  }
-  panel.hidden = false
-  placePanel()
-  $('result').value = ''
-  $('result').placeholder = '正在本机识别…'
-  $('copyText').disabled = true
-  send('recognize', { src, token: ++token, preset: $('preset').value })
+  output('pickText')
 }
-$('preset').onchange = recognize
-$('panelClose').onclick = () => {
-  token++
-  panel.hidden = true
-}
-$('merge').onclick = () => {
-  $('result').value = $('result').value.replace(/\n+/g, '')
-}
-$('result').oninput = () => {
-  $('copyText').disabled = !$('result').value
-}
-$('copyText').onclick = () => {
-  if (!pending) {
-    pending = extract()
-    send('text', { text: $('result').value })
-  }
-}
-
 function magnify(e, p) {
   const node = $('loupe'),
     c = node.firstElementChild.getContext('2d')
@@ -636,7 +491,7 @@ function constrainImage() {
   view.y = h < cv.height ? (cv.height - h) / 2 : clamp(view.y, cv.height - h, 0)
 }
 cv.onwheel = (e) => {
-  if (!file || drag || writing || !panel.hidden || !img) return
+  if (!file || drag || writing || !img) return
   e.preventDefault()
   const min = Math.min((cv.width - 70) / img.width, (cv.height - 180) / img.height, 2)
   const x = e.clientX * devicePixelRatio,
@@ -651,10 +506,6 @@ cv.onwheel = (e) => {
 }
 cv.onpointerdown = (e) => {
   if (e.button || pending || !img) return
-  if (!panel.hidden) {
-    $('panelClose').click()
-    return
-  }
   if (writing) {
     finishText()
     return
@@ -796,8 +647,7 @@ function escapeEditor() {
   if (writing) {
     label.value = ''
     finishText()
-  } else if (!panel.hidden) $('panelClose').click()
-  else if (tool) {
+  } else if (tool) {
     tool = ''
     toolbar()
   } else if (['record', 'scroll'].includes(mode) && box) {
@@ -821,16 +671,13 @@ onkeydown = (e) => {
     return
   }
   const k = e.key.toLowerCase()
-  if ($('prefs').open) {
-    if (listen < 0) return
+  if (!$('popup').hidden) {
     e.preventDefault()
-    if (k === 'escape') {
-      listen = -1
-      applyKeys()
-      return
-    }
+    if (k === 'escape') return send('cancel')
+    if (listen < 0) return
     if (!/^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-9]|2[0-4]))$/.test(e.code)) return
-    if (!e.ctrlKey && !e.altKey && !e.code.startsWith('F')) return tip('请搭配 Ctrl 或 Alt 使用')
+    if (!e.ctrlKey && !e.altKey && !e.code.startsWith('F'))
+      return ($('hint').textContent = '请搭配 Ctrl 或 Alt，或使用功能键')
     let key = [
       e.ctrlKey ? 'Ctrl' : '',
       e.altKey ? 'Alt' : '',
@@ -840,22 +687,11 @@ onkeydown = (e) => {
       .filter(Boolean)
       .join('+')
     send('key', { i: listen, key })
-    listen = -1
-    applyKeys()
     return
   }
   if (!$('session').hidden) {
     if (k === 'escape') $('discard').click()
     else if (k === 'enter') $('finish').click()
-    return
-  }
-  if (!$('home').hidden) {
-    if (k === 'escape') send('hide')
-    if (e.ctrlKey && k === 'v') send('paste')
-    if (e.ctrlKey && k === 'o') {
-      e.preventDefault()
-      send('open')
-    }
     return
   }
   if (k === 'escape') {
@@ -868,10 +704,6 @@ onkeydown = (e) => {
       e.preventDefault()
       finishText()
     }
-    return
-  }
-  if (!panel.hidden) {
-    if (e.ctrlKey && k === 'enter') $('copyText').click()
     return
   }
   if (drag) return
@@ -911,21 +743,20 @@ onkeydown = (e) => {
 }
 window.receive = (v) => {
   switch (v.type) {
-    case 'config':
-      config = v.config
-      video = v.video
-      applyKeys()
+    case 'bind':
+    case 'notice':
+      page('popup')
+      listen = v.type === 'bind' ? v.i : -1
+      $('prompt').textContent = listen >= 0 ? v.label + '  ·  ' + v.key : v.text
+      $('hint').textContent = listen >= 0 ? '按下新组合键，Esc 取消' : ''
       break
-    case 'home':
-      page('home')
-      img = null
-      box = null
-      pending = null
-      token++
+    case 'reset':
+      page('')
+      img = box = pending = writing = drag = null
       cv.width = cv.height = 1
-      $('result').value = ''
       marks = []
       redo = []
+      listen = -1
       break
     case 'image':
     case 'screen':
@@ -949,34 +780,7 @@ window.receive = (v) => {
     case 'abort':
       pending = null
       break
-    case 'success':
-      remember(pending)
-      pending = null
-      send('cancel')
-      setTimeout(
-        () =>
-          tip(
-            {
-              color: '色值已复制',
-              text: '文字已复制',
-              save: '图片已保存',
-              copy: '截图已复制',
-              pin: '已贴到屏幕',
-            }[v.cmd],
-          ),
-        150,
-      )
-      break
-    case 'ocr':
-      if (v.token !== token) return
-      $('result').value = v.text || ''
-      $('result').placeholder = v.error || ''
-      $('copyText').disabled = !v.text
-      if (v.text) {
-        $('result').focus()
-        $('result').select()
-      }
-      break
   }
 }
+$('popupClose').onclick = () => send('cancel')
 send('ready')

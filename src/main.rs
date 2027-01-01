@@ -4,6 +4,12 @@ mod keys;
 mod media;
 mod ocr;
 mod session;
+mod tray;
+use std::sync::Arc;
+#[cfg(windows)]
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+#[cfg(windows)]
+use wry::WebViewBuilderExtWindows;
 
 use anyhow::{ensure, Context, Result};
 use capture::Area;
@@ -21,22 +27,21 @@ use tao::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
-    platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
     window::{Icon, Window, WindowBuilder, WindowId},
 };
-use tray_icon::{
-    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
-    MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-};
+#[cfg(windows)]
 use windows::{
     core::w,
     Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
 };
-use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+use wry::{WebContext, WebView, WebViewBuilder};
 
 enum Msg {
     Command(Option<WindowId>, Value),
     Hotkey(u32),
+    Recognized(WindowId, u64, Result<Vec<rongpin_ocr::Line>>),
+    Timeout(u64),
+    RetryKeys,
     Shot(Result<Value>),
     Done(Result<session::Output>),
     Reply(Value),
@@ -53,50 +58,6 @@ fn action(name: &str) -> Msg {
     Msg::Command(None, json!({"cmd":name}))
 }
 
-fn tray(proxy: &Proxy) -> Result<TrayIcon> {
-    let menu = Menu::new();
-    for (name, label) in [
-        ("show", "打开 RongPin"),
-        ("capture", "区域截图"),
-        ("full", "全屏截图"),
-        ("ocr", "识别文字"),
-        ("clipPin", "剪贴板贴图"),
-        ("closePins", "关闭所有贴图"),
-        ("", ""),
-        ("quit", "退出 RongPin"),
-    ] {
-        if name.is_empty() {
-            menu.append(&PredefinedMenuItem::separator())?;
-        } else {
-            menu.append(&MenuItem::with_id(name, label, true, None))?;
-        }
-    }
-    let p = proxy.clone();
-    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-        let _ = p.send_event(action(e.id.as_ref()));
-    }));
-    let p = proxy.clone();
-    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-        if matches!(
-            e,
-            TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            }
-        ) {
-            let _ = p.send_event(action("show"));
-        }
-    }));
-    let img = icon();
-    let (w, h) = img.dimensions();
-    Ok(TrayIconBuilder::new()
-        .with_icon(tray_icon::Icon::from_rgba(img.into_raw(), w, h)?)
-        .with_tooltip("RongPin · 截图与文字识别")
-        .with_menu_on_left_click(false)
-        .with_menu(Box::new(menu))
-        .build()?)
-}
 fn icon() -> image::RgbaImage {
     image::load_from_memory(include_bytes!("../assets/rongpin.ico"))
         .unwrap()
@@ -111,27 +72,34 @@ impl View {
     fn new(target: &Target, proxy: &Proxy, context: &mut WebContext, pin: bool) -> Result<Self> {
         let img = icon();
         let (w, h) = img.dimensions();
-        let win = WindowBuilder::new()
-            .with_title(if pin { "RongPin · 贴图" } else { "RongPin" })
+        let builder = WindowBuilder::new();
+        #[cfg(windows)]
+        let builder = builder.with_skip_taskbar(true).with_undecorated_shadow(pin);
+        let win = builder
+            .with_title(if pin {
+                "RongPin · 贴图"
+            } else {
+                "RongPin · 捕获"
+            })
             .with_visible(false)
             .with_decorations(false)
             .with_resizable(false)
-            .with_skip_taskbar(pin)
             .with_always_on_top(pin)
-            .with_undecorated_shadow(true)
             .with_window_icon(Some(Icon::from_rgba(img.into_raw(), w, h)?))
             .build(target)?;
         let id = win.id();
         let p = proxy.clone();
         let html = if pin {
-            include_str!("../ui/pin.html").to_string()
+            include_str!("../ui/pin.html").replace("/*PIN*/", include_str!("../ui/pin.js"))
         } else {
             include_str!("../ui/index.html")
                 .replace("/*STYLE*/", include_str!("../ui/style.css"))
                 .replace("/*APP*/", include_str!("../ui/app.js"))
         };
-        let web = WebViewBuilder::new_with_web_context(context)
-            .with_browser_accelerator_keys(false)
+        let builder = WebViewBuilder::new_with_web_context(context);
+        #[cfg(windows)]
+        let builder = builder.with_browser_accelerator_keys(false);
+        let builder = builder
             .with_hotkeys_zoom(false)
             .with_devtools(false)
             .with_navigation_handler(|url| {
@@ -142,8 +110,15 @@ impl View {
                     let _ = p.send_event(Msg::Command(Some(id), v));
                 }
             })
-            .with_html(html)
-            .build(&win)?;
+            .with_html(html);
+        #[cfg(not(target_os = "linux"))]
+        let web = builder.build(&win)?;
+        #[cfg(target_os = "linux")]
+        let web = {
+            use tao::platform::unix::WindowExtUnix;
+            use wry::WebViewBuilderExtUnix;
+            builder.build_gtk(win.default_vbox().context("GTK 容器不可用")?)?
+        };
         Ok(Self { web, win })
     }
     fn send(&self, v: Value) {
@@ -152,6 +127,7 @@ impl View {
     fn show(&self) {
         self.win.set_minimized(false);
         self.win.set_visible(true);
+        #[cfg(windows)]
         unsafe {
             let _ = SetForegroundWindow(HWND(self.win.hwnd() as _));
         }
@@ -165,7 +141,9 @@ impl View {
 }
 struct Pin {
     view: View,
-    src: String,
+    src: Arc<String>,
+    serial: u64,
+    select_all: bool,
     w: u32,
     h: u32,
     scale: f64,
@@ -176,62 +154,81 @@ struct App {
     ctx: WebContext,
     proxy: Proxy,
     keys: keys::Keys,
-    _tray: TrayIcon,
+    tray: tray::Tray,
+    worker: mpsc::Sender<ocr::Job>,
+    serial: u64,
+    history: Vec<String>,
+    timeout: u64,
     mode: &'static str,
-    restore: bool,
+
     stop: Option<mpsc::Sender<bool>>,
     screen: Area,
-    home_pos: Option<PhysicalPosition<i32>>,
 }
 
 impl App {
-    fn home(&mut self, show: bool) {
+    fn retry_later(&self) {
+        let proxy = self.proxy.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(5));
+            let _ = proxy.send_event(Msg::RetryKeys);
+        });
+    }
+    fn hide(&mut self) {
+        self.mode = "idle";
+        self.view.win.set_visible(false);
+        self.view.win.set_content_protection(false);
+        self.view.win.set_always_on_top(false);
+        self.view.send(json!({"type":"reset"}));
+    }
+    fn popup(&mut self, target: &Target, v: Value, bind: bool) {
         let win = &self.view.win;
-        if self.mode != "home" {
-            win.set_visible(false);
-            win.set_content_protection(false);
-            win.set_always_on_top(false);
-            win.set_undecorated_shadow(true);
-            if let Some(m) = win.primary_monitor() {
-                let b = m.size();
-                let s = m
-                    .scale_factor()
-                    .min(b.width as f64 / 800.)
-                    .min(b.height as f64 / 640.);
-                let (w, h) = ((768. * s) as u32, (550. * s) as u32);
-                let pos = self.home_pos.unwrap_or(PhysicalPosition::new(
-                    m.position().x + ((b.width - w) / 2) as i32,
-                    m.position().y + ((b.height - h) / 2) as i32,
-                ));
-                self.view.place(Area {
-                    x: pos.x,
-                    y: pos.y,
-                    w,
-                    h,
-                });
-            }
-            self.mode = "home";
-            self.view.send(json!({"type":"home"}));
-        }
-        if show {
-            self.view.show();
-        } else {
-            win.set_visible(false);
-        }
+        let Some(m) = win.primary_monitor() else {
+            return;
+        };
+
+        let pos = target.cursor_position().unwrap_or_default();
+        let near = target
+            .available_monitors()
+            .find(|m| {
+                let p = m.position();
+                let size = m.size();
+                pos.x >= p.x as f64
+                    && pos.y >= p.y as f64
+                    && pos.x < (p.x + size.width as i32) as f64
+                    && pos.y < (p.y + size.height as i32) as f64
+            })
+            .unwrap_or(m);
+        let s = near.scale_factor();
+        let (w, h) = (
+            (340. * s) as u32,
+            ((if bind { 76. } else { 60. }) * s) as u32,
+        );
+        let p = near.position();
+        let size = near.size();
+        let x =
+            (pos.x as i32 - w as i32 / 2).clamp(p.x, (p.x + size.width as i32 - w as i32).max(p.x));
+        let y = (pos.y as i32 - h as i32 - 20)
+            .clamp(p.y, (p.y + size.height as i32 - h as i32).max(p.y));
+        self.view.place(Area { x, y, w, h });
+        self.mode = if bind { "bind" } else { "notice" };
+        win.set_always_on_top(true);
+        self.view.send(v);
+        self.view.show();
+        self.timeout += 1;
+        let seq = self.timeout;
+        let proxy = self.proxy.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(if bind { 20000 } else { 2400 }));
+            let _ = proxy.send_event(Msg::Timeout(seq));
+        });
+    }
+    fn notice(&mut self, target: &Target, text: &str) {
+        self.popup(target, json!({"type":"notice","text":text}), false);
     }
     fn start(&mut self, kind: String, delay: u64) {
-        if self.mode != "home" {
-            if self.mode != "loading" {
-                self.view.show();
-            }
+        if self.mode != "idle" {
             return;
         }
-        let win = &self.view.win;
-        self.restore = win.is_visible() && !win.is_minimized();
-        if self.restore {
-            self.home_pos = win.outer_position().ok();
-        }
-        win.set_visible(false);
         self.mode = "loading";
         let proxy = self.proxy.clone();
         let area = capture::desktop();
@@ -252,24 +249,31 @@ impl App {
         });
     }
     fn editor(&mut self, data: Value) {
-        if self.mode == "home" {
-            self.restore = self.view.win.is_visible() && !self.view.win.is_minimized();
+        if self.mode == "idle" {
             self.screen = capture::desktop();
-            if self.restore {
-                self.home_pos = self.view.win.outer_position().ok();
-            }
         }
         self.mode = "editor";
         let win = &self.view.win;
         win.set_visible(false);
         win.set_content_protection(false);
+        #[cfg(windows)]
         win.set_undecorated_shadow(false);
         win.set_always_on_top(true);
         self.view.place(self.screen);
         self.view.send(data);
     }
-    fn pin(&mut self, target: &Target, src: String, at: Option<Area>) -> Result<()> {
-        let (w, h) = media::decode(&src)?.dimensions();
+    fn pin(
+        &mut self,
+        target: &Target,
+        src: String,
+        at: Option<Area>,
+        select_all: bool,
+    ) -> Result<()> {
+        let (w, h) = if let Some(r) = at {
+            (r.w, r.h)
+        } else {
+            media::decode(&src)?.dimensions()
+        };
         let view = View::new(target, &self.proxy, &mut self.ctx, true)?;
         let m = view.win.primary_monitor().context("找不到显示器")?;
         let mut scale = (m.size().width as f64 * 0.7 / w as f64)
@@ -292,11 +296,14 @@ impl App {
             w: width,
             h: height,
         });
+        self.serial += 1;
         self.pins.insert(
             view.win.id(),
             Pin {
                 view,
-                src,
+                src: Arc::new(src),
+                serial: self.serial,
+                select_all,
                 w,
                 h,
                 scale,
@@ -310,8 +317,16 @@ impl App {
         };
         match cmd {
             "ready" => {
-                p.view.send(json!({"src":p.src}));
+                p.view
+                    .send(json!({"src":p.src.as_str(),"selectAll":p.select_all}));
                 p.view.show();
+                self.worker
+                    .send(ocr::Job {
+                        id,
+                        serial: p.serial,
+                        image: Arc::downgrade(&p.src),
+                    })
+                    .map_err(|_| anyhow::anyhow!("识别线程已停止"))?;
             }
             "close" => {
                 self.pins.remove(&id);
@@ -336,10 +351,10 @@ impl App {
             "save" => {
                 media::save(&p.view.win, &media::decode(&p.src)?)?;
             }
-            "ocr" => {
-                let src = p.src.clone();
-                if self.mode == "home" {
-                    self.editor(json!({"type":"image","src":src,"ocr":true}));
+            "copyText" => {
+                if let Some(text) = v["text"].as_str().filter(|s| !s.is_empty()) {
+                    arboard::Clipboard::new()?.set_text(text.to_owned())?;
+                    p.view.send(json!({"tip":"文字已复制"}));
                 }
             }
             _ => {}
@@ -406,13 +421,37 @@ impl App {
             let _ = tx.send(save);
         }
     }
-    fn notify(&self, text: &str) {
-        self.view.send(json!({"type":"tip","text":text}));
-    }
     fn handle(&mut self, msg: Msg, target: &Target, flow: &mut ControlFlow) -> Result<()> {
         let (id, v) = match msg {
             Msg::Command(id, v) => (id, v),
+            Msg::RetryKeys => {
+                if self.keys.retry() {
+                    self.tray.refresh(&self.keys);
+                }
+                if self.keys.has_conflict() {
+                    self.retry_later();
+                }
+                return Ok(());
+            }
+            Msg::Timeout(seq) => {
+                if seq == self.timeout && matches!(self.mode, "bind" | "notice") {
+                    self.hide();
+                }
+                return Ok(());
+            }
+            Msg::Recognized(id, serial, result) => {
+                if let Some(pin) = self.pins.get(&id).filter(|p| p.serial == serial) {
+                    match result {
+                        Ok(lines) => pin.view.send(json!({"lines":lines})),
+                        Err(e) => pin.view.send(json!({"error":format!("{e:#}")})),
+                    }
+                }
+                return Ok(());
+            }
             Msg::Hotkey(code) => {
+                if self.mode == "bind" {
+                    return Ok(());
+                }
                 let Some(name) = self.keys.action(code) else {
                     return Ok(());
                 };
@@ -431,15 +470,14 @@ impl App {
             Msg::Done(result) => {
                 self.stop = None;
                 match result? {
-                    session::Output::Cancelled => self.home(self.restore),
+                    session::Output::Cancelled => self.hide(),
                     session::Output::Image(img) => {
                         self.editor(json!({"type":"image","src":media::encode(&img)?}))
                     }
                     session::Output::File(path) => {
-                        self.home(true);
+                        self.hide();
                         let ext = path.extension().unwrap().to_string_lossy();
                         if let Some(dest) = rfd::FileDialog::new()
-                            .set_parent(&self.view.win)
                             .set_title("保存录制")
                             .add_filter(ext.to_uppercase(), &[&*ext])
                             .set_file_name(format!("RongPin-{}.{ext}", stamp()))
@@ -451,10 +489,10 @@ impl App {
                                 })?;
                                 fs::remove_file(&path)?;
                             }
-                            self.notify("录制已保存");
+                            self.notice(target, "录制已保存");
                         } else {
                             fs::remove_file(path)?;
-                            self.notify("已取消保存");
+                            self.notice(target, "已取消保存");
                         }
                     }
                 }
@@ -462,34 +500,82 @@ impl App {
             }
         };
         let cmd = v["cmd"].as_str().unwrap_or("");
-        if self.mode == "session" && id.is_none() && cmd == "clipPin" {
+        if let Some(id) = id.filter(|&id| id != self.view.win.id()) {
+            self.pin_command(id, cmd, &v)?;
+            #[cfg(feature = "pin-demo")]
+            if cmd == "close" && self.pins.is_empty() {
+                *flow = ControlFlow::Exit;
+            }
             return Ok(());
         }
-        if let Some(id) = id.filter(|&id| id != self.view.win.id()) {
-            return self.pin_command(id, cmd, &v);
+        if self.mode == "notice" && cmd != "cancel" {
+            self.hide();
+        }
+        if self.mode == "bind" && id.is_none() && cmd != "quit" {
+            self.hide();
+        }
+        if id.is_none()
+            && !matches!(self.mode, "idle" | "init")
+            && !matches!(cmd, "quit" | "closePins")
+        {
+            if self.mode == "session" && matches!(cmd, "scroll" | "record") {
+                self.stop(true);
+            }
+            return Ok(());
+        }
+        let index = |prefix: &str| {
+            cmd.strip_prefix(prefix)
+                .and_then(|s| s.parse::<usize>().ok())
+        };
+        if let Some(i) = index("bind").filter(|&i| i < 4) {
+            self.popup(
+                target,
+                json!({"type":"bind","i":i,"label":tray::LABELS[i],"key":self.keys.label(i)}),
+                true,
+            );
+            return Ok(());
+        }
+        if let Some(i) = index("delay") {
+            self.tray.set_delay(i);
+            return Ok(());
+        }
+        if let Some(i) = index("recent") {
+            if let Some(src) = self.history.get(i) {
+                self.editor(json!({"type":"image","src":src}));
+            }
+            return Ok(());
         }
         let src = || v["src"].as_str().unwrap_or("");
         match cmd {
             "ready" => {
-                self.view.send(json!({"type":"config","config":self.keys.info(),"video":session::ffmpeg().is_some()}));
-                self.home(true);
+                if self.mode == "init" {
+                    self.hide();
+                    if self.keys.has_conflict() {
+                        self.retry_later();
+                    }
+                    #[cfg(feature = "pin-demo")]
+                    {
+                        let img = image::load_from_memory(include_bytes!("../tests/ocr.png"))?
+                            .into_rgba8();
+                        self.editor(json!({"type":"image","src":media::encode(&img)?}));
+                    }
+                }
             }
             "key" => {
                 self.keys.update(
                     v["i"].as_u64().context("无效快捷键")? as usize,
                     v["key"].as_str().unwrap_or(""),
                 )?;
-                self.view.send(json!({"type":"config","config":self.keys.info(),"video":session::ffmpeg().is_some()}));
-                self.notify("快捷键已更新");
+                self.tray.refresh(&self.keys);
+                self.notice(target, "快捷键已更新");
             }
-            "show" => {
-                if self.mode != "loading" {
-                    self.view.show();
+            "cancel" => {
+                self.hide();
+                #[cfg(feature = "pin-demo")]
+                if self.pins.is_empty() {
+                    *flow = ControlFlow::Exit;
                 }
             }
-            "hide" => self.home(false),
-            "cancel" => self.home(self.restore),
-            "min" => self.view.win.set_minimized(true),
             "drag" => {
                 let _ = self.view.win.drag_window();
             }
@@ -501,57 +587,59 @@ impl App {
                 }
             }
             "closePins" => self.pins.clear(),
+            "clear" => {
+                self.history.clear();
+                self.tray.history(&self.history)?;
+            }
             "capture" | "full" | "ocr" | "scroll" | "record" => {
-                self.start(cmd.to_owned(), v["delay"].as_u64().unwrap_or(0))
+                self.start(cmd.to_owned(), self.tray.delay)
             }
             "display" => {
                 if self.mode == "editor" {
                     self.view.show();
                 }
             }
-            "open" => {
-                if let Some(uri) = media::open(&self.view.win)? {
-                    self.editor(json!({"type":"image","src":uri}));
+            "open" | "openPin" => {
+                if let Some(uri) = media::open()? {
+                    if cmd == "openPin" {
+                        self.pin(target, uri, None, false)?;
+                    } else {
+                        self.editor(json!({"type":"image","src":uri}));
+                    }
                 }
             }
-            "edit" => self.editor(json!({"type":"image","src":src()})),
             "paste" => {
                 self.editor(json!({"type":"image","src":media::encode(&media::clipboard()?)?}))
             }
-            "clipPin" => self.pin(target, media::encode(&media::clipboard()?)?, None)?,
+            "clipPin" => self.pin(target, media::encode(&media::clipboard()?)?, None, false)?,
             "session" => {
                 self.begin_session(v["kind"].as_str().unwrap_or("scroll").to_string(), &v)?
             }
             "stop" => self.stop(v["save"].as_bool().unwrap_or(false)),
-            "recognize" => {
-                let s = src().to_string();
-                let token = v["token"].clone();
-                let preset = v["preset"].as_str().unwrap_or("auto").to_owned();
-                let proxy = self.proxy.clone();
-                thread::spawn(move || {
-                    let data = match media::decode(&s).and_then(|img| ocr::recognize(&img, &preset))
-                    {
-                        Ok(text) => json!({"type":"ocr","text":text,"token":token}),
-                        Err(e) => json!({"type":"ocr","error":format!("{e:#}"),"token":token}),
-                    };
-                    let _ = proxy.send_event(Msg::Reply(data));
-                });
-            }
-            "text" | "color" => {
+            "color" => {
                 arboard::Clipboard::new()?.set_text(v["text"].as_str().unwrap_or(""))?;
-                self.view.send(json!({"type":"success","cmd":cmd}));
+                self.hide();
             }
-            "pin" | "copy" | "save" => {
-                if cmd == "pin" {
+            "pin" | "pickText" | "copy" | "save" => {
+                if cmd == "pin" || cmd == "pickText" {
                     let at = serde_json::from_value(v["area"].clone()).ok();
-                    self.pin(target, src().to_string(), at)?;
+                    self.pin(target, src().to_string(), at, cmd == "pickText")?;
                 } else if cmd == "copy" {
                     media::copy(&media::decode(src())?)?;
                 } else if !media::save(&self.view.win, &media::decode(src())?)? {
                     self.view.send(json!({"type":"abort"}));
                     return Ok(());
                 }
-                self.view.send(json!({"type":"success","cmd":cmd}));
+                self.hide();
+                self.history.retain(|s| s != src());
+                self.history.insert(0, src().to_string());
+                self.history.truncate(5);
+                while self.history.len() > 1
+                    && self.history.iter().map(String::len).sum::<usize>() > 75_000_000
+                {
+                    self.history.pop();
+                }
+                self.tray.history(&self.history)?;
             }
             _ => {}
         }
@@ -566,17 +654,28 @@ fn pin_size(w: u32, h: u32, s: f64) -> (u32, u32) {
 }
 
 fn run() -> Result<()> {
+    #[cfg(windows)]
     unsafe {
-        if let Ok(hwnd) = FindWindowW(None, w!("RongPin")) {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-            let _ = SetForegroundWindow(hwnd);
+        if FindWindowW(None, w!("RongPin · 捕获")).is_ok() {
             return Ok(());
         }
     }
     let ev = EventLoopBuilder::<Msg>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    let ev = {
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+        let mut ev = ev;
+        ev.set_activation_policy(ActivationPolicy::Accessory);
+        ev
+    };
+
     let proxy = ev.create_proxy();
+    #[cfg(windows)]
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("缺少本地数据目录")?)
         .join("RongPin");
+    #[cfg(not(windows))]
+    let dir =
+        PathBuf::from(std::env::var_os("HOME").context("HOME 未设置")?).join(".config/RongPin");
     fs::create_dir_all(&dir)?;
     let mut ctx = WebContext::new(Some(dir.join("WebView")));
     let keys = keys::Keys::new(dir)?;
@@ -590,15 +689,19 @@ fn run() -> Result<()> {
     let mut app = App {
         view,
         ctx,
+        tray: tray::Tray::new(&proxy, &keys)?,
+        worker: ocr::worker(proxy.clone()),
+        serial: 0,
+        history: vec![],
+        timeout: 0,
         keys,
         pins: HashMap::new(),
-        _tray: tray(&proxy)?,
+
         proxy,
         mode: "init",
-        restore: true,
+
         stop: None,
         screen: capture::desktop(),
-        home_pos: None,
     };
     ev.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
@@ -612,7 +715,7 @@ fn run() -> Result<()> {
                     if app.mode == "session" {
                         app.stop(true);
                     } else {
-                        app.home(false);
+                        app.hide();
                     }
                 } else {
                     app.pins.remove(&window_id);
@@ -620,14 +723,13 @@ fn run() -> Result<()> {
             }
             Event::UserEvent(msg) => {
                 if let Err(e) = app.handle(msg, target, flow) {
-                    if app.mode == "loading" || (app.mode == "session" && app.stop.is_none()) {
-                        app.home(true);
+                    if app.mode == "editor" || (app.mode == "session" && app.stop.is_some()) {
+                        app.view
+                            .send(json!({"type":"error","text":format!("{e:#}")}));
+                    } else {
+                        app.hide();
+                        app.notice(target, &format!("{e:#}"));
                     }
-                    if !app.view.win.is_visible() {
-                        app.view.show();
-                    }
-                    app.view
-                        .send(json!({"type":"error","text":format!("{e:#}")}));
                 }
             }
             _ => {}

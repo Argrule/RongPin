@@ -1,6 +1,6 @@
 use anyhow::{ensure, Result};
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyManager};
-use serde_json::{json, Value};
+
 use std::{fs, path::PathBuf};
 
 pub const ACTIONS: [&str; 4] = ["capture", "ocr", "clipPin", "full"];
@@ -38,8 +38,30 @@ impl Keys {
             .position(|v| v.is_some_and(|k| k.id() == id))
             .map(|i| ACTIONS[i])
     }
-    pub fn info(&self) -> Value {
-        json!({"keys":self.labels,"live":self.live.map(|k|k.is_some()),"defaults":DEFAULTS})
+    pub fn has_conflict(&self) -> bool {
+        self.live.iter().any(Option::is_none)
+    }
+    pub fn retry(&mut self) -> bool {
+        let mut changed = false;
+        for (i, slot) in self.live.iter_mut().enumerate() {
+            if slot.is_none() {
+                if let Ok(key) = self.labels[i].parse::<HotKey>() {
+                    if self.manager.register(key).is_ok() {
+                        *slot = Some(key);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+    pub fn label(&self, i: usize) -> String {
+        let suffix = if self.live[i].is_none() {
+            " (冲突)"
+        } else {
+            ""
+        };
+        format!("{}{suffix}", self.labels[i])
     }
     pub fn update(&mut self, i: usize, label: &str) -> Result<()> {
         ensure!(i < 4, "快捷键不存在");

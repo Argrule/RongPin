@@ -73,9 +73,8 @@ pub fn save(win: &tao::window::Window, img: &RgbaImage) -> Result<bool> {
     }
     Ok(true)
 }
-pub fn open(win: &tao::window::Window) -> Result<Option<String>> {
+pub fn open() -> Result<Option<String>> {
     let Some(path) = rfd::FileDialog::new()
-        .set_parent(win)
         .set_title("打开图片")
         .add_filter("图片", &["png", "jpg", "jpeg", "bmp"])
         .pick_file()

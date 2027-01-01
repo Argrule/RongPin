@@ -1,6 +1,9 @@
-use anyhow::{bail, ensure, Result};
+#[cfg(windows)]
+use anyhow::bail;
+use anyhow::{ensure, Result};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::{HWND, LPARAM, RECT},
     Graphics::{Dwm::*, Gdi::*},
@@ -15,6 +18,7 @@ pub struct Area {
     pub h: u32,
 }
 
+#[cfg(windows)]
 pub fn desktop() -> Area {
     unsafe {
         Area {
@@ -27,6 +31,7 @@ pub fn desktop() -> Area {
 }
 
 // EnumWindows returns frontmost windows first. Use DWM bounds to omit invisible resize borders.
+#[cfg(windows)]
 pub fn windows_on_screen() -> Vec<Area> {
     unsafe extern "system" fn collect(hwnd: HWND, param: LPARAM) -> windows::core::BOOL {
         if IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
@@ -63,6 +68,7 @@ pub fn windows_on_screen() -> Vec<Area> {
     out
 }
 
+#[cfg(windows)]
 pub fn grab(area: Area) -> Result<RgbaImage> {
     let Area { x, y, w, h } = area;
     ensure!(
@@ -126,4 +132,61 @@ pub fn grab(area: Area) -> Result<RgbaImage> {
         px[3] = 255;
     }
     Ok(img)
+}
+
+#[cfg(not(windows))]
+pub fn desktop() -> Area {
+    let monitors = screenshots::Screen::all().unwrap_or_default();
+    let (mut x, mut y, mut r, mut b) = (0, 0, 0, 0);
+    for monitor in monitors {
+        let d = monitor.display_info;
+        x = x.min(d.x);
+        y = y.min(d.y);
+        r = r.max(d.x + d.width as i32);
+        b = b.max(d.y + d.height as i32);
+    }
+    Area {
+        x,
+        y,
+        w: (r - x) as u32,
+        h: (b - y) as u32,
+    }
+}
+#[cfg(not(windows))]
+pub fn windows_on_screen() -> Vec<Area> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn grab(area: Area) -> Result<RgbaImage> {
+    ensure!(
+        area.w > 0 && area.h > 0 && area.w as u64 * area.h as u64 <= 100_000_000,
+        "无法读取桌面，请检查录屏权限"
+    );
+    let mut output = RgbaImage::new(area.w, area.h);
+    for screen in screenshots::Screen::all()? {
+        let d = screen.display_info;
+        let x = area.x.max(d.x);
+        let y = area.y.max(d.y);
+        let w = (area.x + area.w as i32).min(d.x + d.width as i32) - x;
+        let h = (area.y + area.h as i32).min(d.y + d.height as i32) - y;
+        if w <= 0 || h <= 0 {
+            continue;
+        }
+        let part = screen.capture_area(x - d.x, y - d.y, w as u32, h as u32)?;
+        let buf = RgbaImage::from_raw(part.width(), part.height(), part.into_raw())
+            .ok_or_else(|| anyhow::anyhow!("无法读取图像"))?;
+        let buf = if buf.dimensions() != (w as u32, h as u32) {
+            image::imageops::resize(
+                &buf,
+                w as u32,
+                h as u32,
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            buf
+        };
+        image::imageops::replace(&mut output, &buf, (x - area.x) as i64, (y - area.y) as i64);
+    }
+    Ok(output)
 }

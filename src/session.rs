@@ -4,7 +4,6 @@ use image::RgbaImage;
 use std::{
     fs,
     io::Write,
-    os::windows::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
     sync::mpsc::{Receiver, RecvTimeoutError},
@@ -111,7 +110,13 @@ pub fn ffmpeg() -> Option<PathBuf> {
             &std::env::var_os("PATH").unwrap_or_default(),
         ))
         .filter(|p| p.is_absolute())
-        .map(|p| p.join("ffmpeg.exe"))
+        .map(|p| {
+            p.join(if cfg!(windows) {
+                "ffmpeg.exe"
+            } else {
+                "ffmpeg"
+            })
+        })
         .find(|p| p.is_file())
 }
 
@@ -121,7 +126,7 @@ pub fn record(
     stop: Receiver<bool>,
     report: impl Fn(String),
 ) -> Result<Output> {
-    let exe = ffmpeg().context("未找到 FFmpeg，请将 ffmpeg.exe 放到 RongPin.exe 旁边")?;
+    let exe = ffmpeg().context("未找到 FFmpeg，请将它放到 RongPin 可执行文件旁边")?;
     let ext = if gif { "gif" } else { "mp4" };
     let path = std::env::temp_dir().join(format!(
         "RongPin-{}-{}.{ext}",
@@ -130,7 +135,9 @@ pub fn record(
     ));
     let fps = if gif { 10 } else { 20 };
     let mut command = Command::new(exe);
-    command.creation_flags(0x08000000).args([
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+    command.args([
         "-nostdin",
         "-loglevel",
         "error",

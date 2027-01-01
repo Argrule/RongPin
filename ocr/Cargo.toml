@@ -1,0 +1,10 @@
+[package]
+name = "rongpin-ocr"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+image = { version = "0.25.8", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }

@@ -1,6 +1,6 @@
 [package]
 name = "rongpin"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
 description = "RongPin 屏幕截图与文字识别"
@@ -22,18 +22,26 @@ serde_json = "1"
 tao = "0.34"
 tray-icon = { version = "0.21", default-features = false }
 wry = "0.53"
+rongpin-ocr = { path = "ocr" }
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.61.3", features = [
- "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Security_Cryptography",
- "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_WinRT", "Win32_System_Threading", "Win32_Graphics_Dwm"
+ "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"
 ] }
 
 [build-dependencies]
 tauri-winres = "0.3.5"
 
+[features]
+pin-demo = []
+
 [profile.release]
 strip = true
 opt-level = 2
 
+[workspace]
+members = ["ocr"]
+resolver = "2"
 
-
-
+[target.'cfg(not(windows))'.dependencies]
+screenshots = "0.8.10"

@@ -1,99 +1,121 @@
-<!doctype html><meta charset="utf-8" /><style>
-  * {
-    box-sizing: border-box;
-  }
-  body {
-    margin: 0;
-    user-select: none;
-    overflow: hidden;
-    background: #f3f4f5;
-    font:
-      13px 'Microsoft YaHei UI',
-      sans-serif;
-  }
-  img {
-    display: block;
-    object-fit: contain;
-    width: 100vw;
-    height: 100vh;
-    cursor: move;
-    -webkit-user-drag: none;
-  }
-  nav {
-    position: fixed;
-    top: 4px;
-    right: 4px;
-    display: none;
-    background: #222b2eee;
-    border-radius: 6px;
-    overflow: hidden;
-  }
-  body:hover nav {
-    display: flex;
-  }
-  button {
-    font: inherit;
-    color: white;
-    background: none;
-    border: 0;
-    padding: 6px 8px;
-    cursor: pointer;
-  }
-  button:hover {
-    background: #eb5b36;
-  }
-  span {
-    position: fixed;
-    bottom: 4px;
-    left: 4px;
-    padding: 4px;
-    background: #202729db;
-    color: white;
-    border-radius: 4px;
-  }
-  span:empty {
-    display: none;
-  }
-  @media (max-width: 195px) {
-    nav button:not(:last-child) {
-      display: none;
-    }
-  }</style
-><img draggable="false" title="拖动移动 · 滚轮缩放 · 右键或 Esc 关闭" />
-<nav>
-  <button data-c="ocr">识字</button><button data-c="copy">复制</button><button data-c="save">保存</button
-  ><button data-c="close">✕</button>
-</nav>
-<span></span>
-<script>
-  const send = (cmd, by) => window.ipc.postMessage(JSON.stringify({ cmd, by }))
-  let timer
-  window.receive = (v) => {
-    if (v.src) document.querySelector('img').src = v.src
-    else {
-      let t = document.querySelector('span')
-      t.textContent = v.tip || v.zoom + '%'
-      clearTimeout(timer)
-      timer = setTimeout(() => (t.textContent = ''), 800)
-    }
-  }
-  onmousedown = (e) => {
-    if (!e.button && e.target.tagName == 'IMG') send('drag')
-  }
-  onclick = (e) => {
-    if (e.target.dataset.c) send(e.target.dataset.c)
-  }
-  oncontextmenu = (e) => {
-    e.preventDefault()
-    send('close')
-  }
-  onwheel = (e) => send('zoom', e.deltaY > 0 ? 1 / 1.1 : 1.1)
-  onkeydown = (e) => {
-    let a = { Escape: 'close', c: 'copy', s: 'save', o: 'ocr' }[e.key]
-    if (a) {
-      e.preventDefault()
-      send(a)
-    }
-  }
-  send('ready')
-</script>
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        user-select: none;
+        overflow: hidden;
+        cursor: move;
+        background: #f3f4f5;
+        font:
+          13px 'Segoe UI',
+          'Microsoft YaHei UI',
+          sans-serif;
+      }
+      img {
+        display: block;
+        object-fit: contain;
+        width: 100vw;
+        height: 100vh;
+        -webkit-user-drag: none;
+        touch-action: none;
+      }
+      #selection,
+      #selection div,
+      output,
+      #busy {
+        pointer-events: none;
+        position: fixed;
+      }
+      #selection {
+        inset: 0;
+      }
+      #selection div {
+        background: rgba(44, 130, 255, 0.31);
+        border-radius: 1.5px;
+      }
+      output {
+        background: #1e262de8;
+        color: white;
+        border-radius: 5px;
+        left: 4px;
+        bottom: 4px;
+        max-width: calc(100vw - 8px);
+        padding: 4px 7px;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      output:empty {
+        display: none;
+      }
+      #busy {
+        right: 4px;
+        bottom: 4px;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #ee6635;
+        box-shadow: 0 0 0 2px white;
+        animation: pulse 1s ease-in-out infinite alternate;
+      }
+      @keyframes pulse {
+        to {
+          opacity: 0.35;
+        }
+      }
+      nav {
+        position: fixed;
+        z-index: 1;
+        max-width: 100vw;
+        max-height: 100vh;
+        overflow: auto;
+        background: white;
+        box-shadow: 0 2px 12px #0003;
+        border: 1px solid #cfd4d7;
+        border-radius: 7px;
+        padding: 3px;
+      }
+      button {
+        display: block;
+        text-align: left;
+        border: 0;
+        cursor: pointer;
+        background: none;
+        color: #213131;
+        font: inherit;
+        border-radius: 5px;
+        padding: 6px 12px;
+        width: 100%;
+      }
+      button:hover {
+        background: #e9f1fd;
+      }
+      button:disabled {
+        color: #adb5ba;
+      }
+    </style>
+  </head>
+  <body>
+    <img id="picture" draggable="false" alt="贴图" />
+    <div id="selection"></div>
+    <div id="busy" hidden></div>
+    <output></output>
+    <nav hidden>
+      <button data-do="text">复制选中文字</button><button data-do="all">全选文字</button
+      ><button data-do="copy">复制图片</button><button data-do="save">另存为…</button
+      ><button data-do="close">关闭贴图</button>
+    </nav>
+    <script>
+      /*PIN*/
+    </script>
+  </body>
+</html>
