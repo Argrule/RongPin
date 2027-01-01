@@ -4,7 +4,13 @@ use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
     MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
-pub const LABELS: [&str; 4] = ["区域截图", "取字贴图", "剪贴板贴图", "全屏截图"];
+pub const LABELS: [&str; crate::keys::ACTIONS.len()] = [
+    "区域截图",
+    "取字贴图",
+    "剪贴板贴图",
+    "全屏截图",
+    "截图并自动复制",
+];
 pub const DELAYS: [u64; 4] = [0, 3, 5, 10];
 pub struct Tray {
     _icon: TrayIcon,
@@ -65,22 +71,25 @@ impl Tray {
         }));
         let p = proxy.clone();
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if matches!(
-                e,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-            ) {
-                let _ = p.send_event(action("capture"));
+            if let TrayIconEvent::Click {
+                button,
+                button_state: MouseButtonState::Up,
+                ..
+            } = e
+            {
+                let cmd = match button {
+                    MouseButton::Left => "capture",
+                    MouseButton::Middle => "clipPin",
+                    _ => return,
+                };
+                let _ = p.send_event(action(cmd));
             }
         }));
         let img = crate::icon();
         let (w, h) = img.dimensions();
         let icon = TrayIconBuilder::new()
             .with_icon(tray_icon::Icon::from_rgba(img.into_raw(), w, h)?)
-            .with_tooltip("RongPin · 左键截图，右键设置")
+            .with_tooltip("RongPin · 左键截图，中键贴图，右键设置")
             .with_menu_on_left_click(false)
             .with_menu(Box::new(menu))
             .build()?;

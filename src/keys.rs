@@ -3,22 +3,38 @@ use global_hotkey::{hotkey::HotKey, GlobalHotKeyManager};
 
 use std::{fs, path::PathBuf};
 
-pub const ACTIONS: [&str; 4] = ["capture", "ocr", "clipPin", "full"];
-const DEFAULTS: [&str; 4] = ["Ctrl+Alt+A", "Ctrl+Alt+O", "Ctrl+Alt+V", "Ctrl+Alt+F"];
+// The order is also the on-disk order in keys.json. Append new actions.
+pub const ACTIONS: [&str; 5] = ["capture", "ocr", "clipPin", "full", "quickCopy"];
+const DEFAULTS: [&str; ACTIONS.len()] = ["F1", "Ctrl+Alt+O", "F3", "Ctrl+Alt+F", "Ctrl+F1"];
+type Labels = [String; ACTIONS.len()];
+
+fn load_labels(data: &[u8]) -> Labels {
+    if let Ok(current) = serde_json::from_slice::<Labels>(data) {
+        return current;
+    }
+    let mut labels = DEFAULTS.map(str::to_owned);
+    if let Ok(mut previous) = serde_json::from_slice::<[String; 4]>(data) {
+        // Only migrate legacy defaults. A user binding on another action wins.
+        for (i, old) in [(0, "Ctrl+Alt+A"), (2, "Ctrl+Alt+V")] {
+            if previous[i] == old && !previous.iter().any(|key| key == DEFAULTS[i]) {
+                previous[i] = DEFAULTS[i].to_owned();
+            }
+        }
+        labels[..previous.len()].clone_from_slice(&previous);
+    }
+    labels
+}
 
 pub struct Keys {
     manager: GlobalHotKeyManager,
     path: PathBuf,
-    labels: [String; 4],
-    live: [Option<HotKey>; 4],
+    labels: Labels,
+    live: [Option<HotKey>; ACTIONS.len()],
 }
 impl Keys {
     pub fn new(dir: PathBuf) -> Result<Self> {
         let path = dir.join("keys.json");
-        let labels = fs::read(&path)
-            .ok()
-            .and_then(|d| serde_json::from_slice(&d).ok())
-            .unwrap_or_else(|| DEFAULTS.map(str::to_string));
+        let labels = load_labels(&fs::read(&path).unwrap_or_default());
         let manager = GlobalHotKeyManager::new()?;
         let live = labels.clone().map(|s| {
             let k = s.parse::<HotKey>().ok()?;
@@ -64,7 +80,7 @@ impl Keys {
         format!("{}{suffix}", self.labels[i])
     }
     pub fn update(&mut self, i: usize, label: &str) -> Result<()> {
-        ensure!(i < 4, "快捷键不存在");
+        ensure!(i < ACTIONS.len(), "快捷键不存在");
         let key = label.parse::<HotKey>()?;
         ensure!(
             label.contains('+') || label.starts_with('F'),
@@ -90,5 +106,36 @@ impl Keys {
         self.labels = next;
         self.live[i] = Some(key);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_distinct_and_parseable() {
+        let labels = load_labels(b"");
+        assert_eq!(labels, ["F1", "Ctrl+Alt+O", "F3", "Ctrl+Alt+F", "Ctrl+F1"]);
+        let mut ids = std::collections::HashSet::new();
+        for label in labels {
+            assert!(ids.insert(label.parse::<HotKey>().unwrap().id()));
+        }
+    }
+
+    #[test]
+    fn upgrades_defaults_without_displacing_user_bindings() {
+        let old = br#"["Ctrl+Alt+A","Ctrl+Alt+O","Ctrl+Alt+V","Ctrl+Alt+F"]"#;
+        assert_eq!(load_labels(old), DEFAULTS);
+        let custom = br#"["Ctrl+Alt+A","F1","Ctrl+Alt+V","F8"]"#;
+        assert_eq!(
+            load_labels(custom),
+            ["Ctrl+Alt+A", "F1", "F3", "F8", "Ctrl+F1"]
+        );
+        let current = br#"["Ctrl+Alt+A","F9","Ctrl+Alt+V","F8","F10"]"#;
+        assert_eq!(
+            load_labels(current),
+            ["Ctrl+Alt+A", "F9", "Ctrl+Alt+V", "F8", "F10"]
+        );
     }
 }

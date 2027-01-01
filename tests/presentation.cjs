@@ -11,6 +11,7 @@ const ctx = {
     getElementById: (id) =>
       (nodes[id] ??= {
         hidden: true,
+        style: {},
         getContext() {
           return {}
         },
@@ -56,3 +57,50 @@ tick()
 assert.deepEqual(sent, [{ cmd: 'display', frame: 4 }])
 assert.equal(timers.size, 0)
 console.log('Popup, session, reset and delayed frame handling passed')
+
+// The global clipboard shortcut should pin the selection while editing.
+sent.length = 0
+receive({ type: 'reset' })
+ctx.innerWidth = nodes.canvas.width = 500
+ctx.innerHeight = nodes.canvas.height = 300
+ctx.document.createElement = () => ({
+  getContext: () => ({ translate() {}, drawImage() {} }),
+  toDataURL: () => 'data:image/png;base64,fixture',
+})
+const start = (mode = 'capture') =>
+  runInNewContext(
+    `page('editor'); img = {width:500,height:300}; box=whole(); pending=null;
+    writing=null; mode='${mode}'; draw=toolbar=()=>{};`,
+    ctx,
+  )
+const press = (key, ctrlKey = false) => ctx.onkeydown({ key, ctrlKey, preventDefault() {} })
+for (const trigger of [
+  () => press('t', true),
+  () => press('p'),
+  () => receive({ type: 'pinSelection' }),
+  () => nodes.canvas.onpointerdown({ button: 1, clientX: 20, clientY: 20, preventDefault() {} }),
+]) {
+  start()
+  trigger()
+  trigger()
+  assert.deepEqual(sent.splice(0), [
+    { cmd: 'pin', src: 'data:image/png;base64,fixture', area: { x: 0, y: 0, w: 500, h: 300 } },
+  ])
+}
+start()
+runInNewContext('writing={}', ctx)
+press('t', true)
+receive({ type: 'pinSelection' })
+assert.equal(sent.length, 0)
+for (const [mode, cmd] of [
+  ['quickCopy', 'copy'],
+  ['ocr', 'pickText'],
+]) {
+  start(mode)
+  press('a', true)
+  assert.equal(sent.shift().cmd, cmd)
+}
+receive({ type: 'bind', frame: 5, i: 4, label: '截图并自动复制', key: 'Ctrl+F1' })
+ctx.onkeydown({ key: 'F5', code: 'F5', preventDefault() {} })
+assert.deepEqual(sent, [{ cmd: 'key', i: 4, key: 'F5' }])
+console.log('Pin shortcuts, text editing, quick copy, OCR and shortcut remapping passed')

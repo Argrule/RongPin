@@ -158,6 +158,7 @@ async function screen(v) {
   $('help').textContent =
     {
       ocr: '框选后直接贴图取字 · Ctrl + C 复制',
+      quickCopy: '框选后自动复制 · Ctrl + A 全屏 · Esc 取消',
       scroll: '框选滚动区域，避开固定栏',
       record: '框选录制区域',
     }[mode] || '拖动框选 · 单击窗口 · Ctrl + A 全屏 · C 取色 · Esc 取消'
@@ -375,7 +376,7 @@ function toolbar() {
       toolbar()
     })
   }
-  toolButton(tools, 'pin', '贴图  P', () => output('pin'))
+  toolButton(tools, 'pin', '贴图  Ctrl + T / P / 中键', () => output('pin'))
   toolButton(tools, 'save', '保存  Ctrl+S', () => output('save'))
   toolButton(tools, 'close', '取消  Esc', cancel)
   toolButton(tools, 'check', '复制到剪贴板  Enter', () => output('copy'), false, '复制', true)
@@ -448,7 +449,7 @@ function output(cmd) {
     const src = extract()
     pending = cmd
     const pin = cmd === 'pin' || cmd === 'pickText'
-    if (pin) hideTools()
+    if (pin || cmd === 'copy') hideTools()
     send(cmd, { src, area: pin && !file ? box : null })
   } catch (e) {
     pending = null
@@ -458,6 +459,9 @@ function output(cmd) {
 }
 function recognize() {
   output('pickText')
+}
+function pinSelection() {
+  if (box && !drag && !writing && !$('editor').hidden) output('pin')
 }
 function magnify(e, p) {
   const node = $('loupe'),
@@ -491,9 +495,10 @@ function selectDone() {
   $('loupe').style.display = 'none'
   draw()
   toolbar()
-  if (mode === 'ocr') {
+  if (mode === 'ocr' || mode === 'quickCopy') {
+    const cmd = mode === 'ocr' ? 'pickText' : 'copy'
     mode = 'capture'
-    recognize()
+    output(cmd)
   }
 }
 function constrainImage() {
@@ -517,6 +522,11 @@ cv.onwheel = (e) => {
   positionTools()
 }
 cv.onpointerdown = (e) => {
+  if (e.button === 1 && img && inside(point(e), box)) {
+    e.preventDefault()
+    pinSelection()
+    return
+  }
   if (e.button || pending || !img) return
   if (writing) {
     finishText()
@@ -679,10 +689,6 @@ $('finish').onclick = () => {
 $('discard').onclick = () => send('stop', { save: false })
 onkeydown = (e) => {
   if (e.isComposing) return
-  if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) {
-    e.preventDefault()
-    return
-  }
   const k = e.key.toLowerCase()
   if (!$('popup').hidden) {
     e.preventDefault()
@@ -700,6 +706,10 @@ onkeydown = (e) => {
       .filter(Boolean)
       .join('+')
     send('key', { i: listen, key })
+    return
+  }
+  if (k === 'f5' || (e.ctrlKey && k === 'r')) {
+    e.preventDefault()
     return
   }
   if (!$('session').hidden) {
@@ -745,8 +755,10 @@ onkeydown = (e) => {
     output('save')
   } else if (e.ctrlKey && k === 'z') undo()
   else if (e.ctrlKey && k === 'y') redoMark()
-  else if (k === 'p') output('pin')
-  else if (k === 'o') recognize()
+  else if (((e.ctrlKey || e.metaKey) && k === 't') || (!e.ctrlKey && !e.metaKey && k === 'p')) {
+    e.preventDefault()
+    pinSelection()
+  } else if (!e.ctrlKey && !e.metaKey && k === 'o') recognize()
   else if (k.startsWith('arrow')) {
     const n = e.shiftKey ? 10 : 1
     box.x = clamp(box.x + (k === 'arrowright' ? n : k === 'arrowleft' ? -n : 0), 0, img.width - box.w)
@@ -758,6 +770,9 @@ onkeydown = (e) => {
 window.receive = (v) => {
   if (v.frame != null) currentFrame = v.frame
   switch (v.type) {
+    case 'pinSelection':
+      pinSelection()
+      break
     case 'bind':
     case 'notice':
       page('popup')

@@ -76,6 +76,8 @@ async function test() {
   assert.equal(sent.at(-1).cmd, 'copy')
   img.ondblclick(pointer(350, 39))
   assert.equal(sent.at(-1).cmd, 'close')
+  key('w')
+  assert.deepEqual(sent.pop(), { cmd: 'close' })
   img.decode = async () => {
     throw Error('bad image')
   }

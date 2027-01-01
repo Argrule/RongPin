@@ -236,9 +236,10 @@ onkeydown = (e) => {
     return
   }
   if (!e.ctrlKey && !e.metaKey) return
-  if (!['a', 'c', 's'].includes(key)) return
+  if (!['a', 'c', 's', 'w'].includes(key)) return
   e.preventDefault()
-  if (key === 'a') all()
+  if (key === 'w') send('close')
+  else if (key === 'a') all()
   else if (key === 's') send('save')
   else if (!e.shiftKey && (anchor || (pending && chooseAll))) copyText()
   else send('copy')

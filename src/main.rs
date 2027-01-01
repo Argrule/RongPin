@@ -626,6 +626,8 @@ impl App {
         {
             if self.mode == "session" && matches!(cmd, "scroll" | "record") {
                 self.stop(true);
+            } else if self.mode == "editor" && cmd == "clipPin" {
+                self.view.send(json!({"type":"pinSelection"}));
             }
             return Ok(());
         }
@@ -633,7 +635,7 @@ impl App {
             cmd.strip_prefix(prefix)
                 .and_then(|s| s.parse::<usize>().ok())
         };
-        if let Some(i) = index("bind").filter(|&i| i < 4) {
+        if let Some(i) = index("bind").filter(|&i| i < keys::ACTIONS.len()) {
             self.popup(
                 target,
                 json!({"type":"bind","i":i,"label":tray::LABELS[i],"key":self.keys.label(i)}),
@@ -702,7 +704,7 @@ impl App {
                 self.history.clear();
                 self.tray.history(&self.history)?;
             }
-            "capture" | "full" | "ocr" | "scroll" | "record" => {
+            "capture" | "quickCopy" | "full" | "ocr" | "scroll" | "record" => {
                 // Only the tray needs time to dismiss its menu before grabbing.
                 let delay = if self.tray.delay == 0 && !via_hotkey {
                     Duration::from_millis(145)
