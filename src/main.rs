@@ -74,7 +74,10 @@ impl View {
         let (w, h) = img.dimensions();
         let builder = WindowBuilder::new();
         #[cfg(windows)]
-        let builder = builder.with_skip_taskbar(true).with_undecorated_shadow(pin);
+        let builder = builder
+            .with_skip_taskbar(true)
+            .with_undecorated_shadow(pin)
+            .with_transparent(!pin);
         let win = builder
             .with_title(if pin {
                 "RongPin · 贴图"
@@ -87,6 +90,22 @@ impl View {
             .with_always_on_top(pin)
             .with_window_icon(Some(Icon::from_rgba(img.into_raw(), w, h)?))
             .build(target)?;
+        #[cfg(windows)]
+        if !pin {
+            // Avoid animating the full-screen overlay from its previous bounds.
+            use windows::Win32::Graphics::Dwm::{
+                DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+            };
+            let disabled = 1i32;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    HWND(win.hwnd() as _),
+                    DWMWA_TRANSITIONS_FORCEDISABLED,
+                    (&disabled as *const i32).cast(),
+                    4,
+                );
+            }
+        }
         let id = win.id();
         let p = proxy.clone();
         let html = if pin {
@@ -98,7 +117,9 @@ impl View {
         };
         let builder = WebViewBuilder::new_with_web_context(context);
         #[cfg(windows)]
-        let builder = builder.with_browser_accelerator_keys(false);
+        let builder = builder
+            .with_browser_accelerator_keys(false)
+            .with_transparent(!pin);
         let builder = builder
             .with_hotkeys_zoom(false)
             .with_devtools(false)
@@ -225,7 +246,7 @@ impl App {
     fn notice(&mut self, target: &Target, text: &str) {
         self.popup(target, json!({"type":"notice","text":text}), false);
     }
-    fn start(&mut self, kind: String, delay: u64) {
+    fn start(&mut self, kind: String, delay: Duration) {
         if self.mode != "idle" {
             return;
         }
@@ -234,7 +255,9 @@ impl App {
         let area = capture::desktop();
         self.screen = area;
         thread::spawn(move || {
-            thread::sleep(Duration::from_millis(145 + delay.min(10) * 1000));
+            if !delay.is_zero() {
+                thread::sleep(delay);
+            }
             let shot = capture::grab(area).and_then(|img| {
                 let windows = capture::windows_on_screen();
                 Ok(json!({
@@ -248,7 +271,7 @@ impl App {
             let _ = proxy.send_event(Msg::Shot(shot));
         });
     }
-    fn editor(&mut self, data: Value) {
+    fn editor(&mut self, mut data: Value) {
         if self.mode == "idle" {
             self.screen = capture::desktop();
         }
@@ -260,6 +283,9 @@ impl App {
         win.set_undecorated_shadow(false);
         win.set_always_on_top(true);
         self.view.place(self.screen);
+        if let Ok(pos) = win.cursor_position() {
+            data["cursor"] = json!({"x":pos.x-self.screen.x as f64,"y":pos.y-self.screen.y as f64});
+        }
         self.view.send(data);
     }
     fn pin(
@@ -422,6 +448,7 @@ impl App {
         }
     }
     fn handle(&mut self, msg: Msg, target: &Target, flow: &mut ControlFlow) -> Result<()> {
+        let via_hotkey = matches!(&msg, Msg::Hotkey(_));
         let (id, v) = match msg {
             Msg::Command(id, v) => (id, v),
             Msg::RetryKeys => {
@@ -592,7 +619,13 @@ impl App {
                 self.tray.history(&self.history)?;
             }
             "capture" | "full" | "ocr" | "scroll" | "record" => {
-                self.start(cmd.to_owned(), self.tray.delay)
+                // Only the tray needs time to dismiss its menu before grabbing.
+                let delay = if self.tray.delay == 0 && !via_hotkey {
+                    Duration::from_millis(145)
+                } else {
+                    Duration::from_secs(self.tray.delay)
+                };
+                self.start(cmd.to_owned(), delay)
             }
             "display" => {
                 if self.mode == "editor" {

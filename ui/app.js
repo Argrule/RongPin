@@ -137,6 +137,8 @@ function screen(v) {
         { x: Math.min(img.width, x + r.w), y: Math.min(img.height, y + r.h) },
       )
     })
+    // Start with the same highlight as the first pointer event.
+    if (!file && mode !== 'full' && v.cursor) hover = hit(v.cursor)
     tools.replaceChildren()
     opts.replaceChildren()
     label.hidden = true
@@ -154,7 +156,16 @@ function screen(v) {
     }
     if (file && img.height > img.width * 2) tip('滚轮缩放 · 按住 Alt 拖动查看长图')
     arrange()
-    send('display')
+    // Drawing into the canvas is synchronous, compositing its pixels isn't.
+    // A hidden host may suspend animation frames, so don't depend on them alone.
+    let sent = false
+    const reveal = () => {
+      if (sent || img !== source) return
+      sent = true
+      send('display')
+    }
+    requestAnimationFrame(() => requestAnimationFrame(reveal))
+    setTimeout(reveal, 50)
   }
   source.onerror = () => {
     send('cancel')

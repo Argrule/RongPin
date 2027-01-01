@@ -21,7 +21,7 @@ body {
 body {
   overflow: hidden;
   user-select: none;
-  background: #fafbfb;
+  background: transparent;
 }
 button,
 select,
