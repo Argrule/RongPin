@@ -1,0 +1,51 @@
+name: Windows x64
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install the project Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install (Get-Content rust-toolchain -Raw).Trim() --profile minimal --component rustfmt --component clippy
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+
+      - name: Check formatting and UI interactions
+        run: cargo fmt --all -- --check && node tests/pin.cjs && node tests/presentation.cjs
+
+      - name: Build and test with the bundled OCR models
+        run: cargo build --locked --release && cargo test --locked --release --workspace
+
+      - name: Check Rust code
+        run: cargo clippy --locked --release --workspace --all-targets -- -D warnings
+
+      - name: Package and verify the portable ZIP
+        run: ./scripts/package-windows.ps1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: target/RongPin-*-windows-x64.zip
+          archive: false
+          if-no-files-found: error

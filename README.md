@@ -1,59 +1,124 @@
-# RongPin 0.2.2
+![RongPin · 截图、贴图，在图上直接选字](assets/banner.svg)
 
-轻量托盘截图工具。启动后不打开首页。左键单击托盘图标开始截图，右键打开功能菜单和快捷键设置。如果 Windows 把图标收起，请在任务栏通知区的小箭头中找橙色取景框图标。
+<p align="center">
+  <a href="https://github.com/Argrule/RongPin/actions/workflows/windows.yml"><img alt="Windows x64 构建状态" src="https://github.com/Argrule/RongPin/actions/workflows/windows.yml/badge.svg?branch=main"></a>
+</p>
+
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#快捷键">快捷键</a> ·
+  <a href="#贴图取字">贴图取字</a> ·
+  <a href="#源码构建">源码构建</a> ·
+  <a href="https://github.com/Argrule/RongPin/issues">反馈问题</a>
+</p>
+
+**RongPin** 是一款用 Rust 编写的桌面截图工具，常驻系统托盘。把截图贴在屏幕上，既能边看边对照，也能像选网页文字一样拖选图中文字，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制。
+
+识别模型随程序提供，使用 PaddleOCR 和 ONNX Runtime 在本机运行。**截图、贴图和文字识别都可以离线使用。**
+
+## 快速开始
+
+> [!IMPORTANT]
+> 目前仅保证 **Windows x64** 上的功能和使用体验。macOS 和 Linux 支持尚不完善，后续会持续改进。
+
+1. 登录 GitHub，打开 [Windows x64 自动构建](https://github.com/Argrule/RongPin/actions/workflows/windows.yml)，选择 `main` 分支最近一次成功的构建。
+2. 在页面底部的 **Artifacts** 中下载 `RongPin-版本号-windows-x64.zip`。仓库首页的 **Code → Download ZIP** 下载的是[源码](#源码构建)。
+3. 解压整个便携包，保留 `RongPin.exe` 旁的 `runtime` 文件夹。首次运行需要系统安装 WebView2 运行时。
+
+双击 `RongPin.exe`，在任务栏通知区域找到橙色取景框图标。左键截图，中键贴出剪贴板图片，右键打开菜单和设置。
+
+| 想做什么 | 怎么操作 |
+| --- | --- |
+| 截一张图发给别人 | 按 **Ctrl + F1**，拖出选区，松开鼠标后直接粘贴到聊天窗口 |
+| 把参考图放在旁边 | 按 **F1** 框选，再按 **Ctrl + T** 置顶。拖动空白处移动，滚轮缩放 |
+| 从图片里复制一段话 | 在贴图上拖选文字，按 **Ctrl + C**。双击空白处关闭贴图 |
+| 一次复制整块文字 | 按 **Ctrl + Alt + O** 框选，识别完成后文字会自动全选，按 **Ctrl + C** 复制 |
+
+## 快捷键
+
+| 全局快捷键 | 功能 |
+| --- | --- |
+| <kbd>F1</kbd> | 区域截图。拖动框选，或单击选中窗口 |
+| <kbd>Ctrl</kbd> + <kbd>F1</kbd> | 框选后自动复制图片 |
+| <kbd>F3</kbd> | 把剪贴板里的图片贴到屏幕上。截图时已有选区则贴出选区 |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>O</kbd> | 取字贴图，自动选中全部识别结果 |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> | 全屏截图并进入标注 |
+
+**修改按键**　右键托盘图标 → **修改快捷键** → 选择功能 → 按下新组合键。按 Esc 取消。菜单显示“冲突”时，可以换一个组合键，或释放被占用的按键，RongPin 会自动重试。
+
+<details>
+<summary><strong>截图与标注快捷键</strong></summary>
+
+| 操作 | 按键 |
+| --- | --- |
+| 取色并复制色值 | 框选前按 C |
+| 选中全屏 / 框选正方形 | Ctrl + A / 按住 Shift 拖动 |
+| 移动选区 | 方向键每次 1 像素，按住 Shift 每次 10 像素 |
+| 贴出选区 | Ctrl + T、P 或在选区内单击中键 |
+| 贴图并选中所有文字 | O |
+| 撤销 / 重做标注 | Ctrl + Z / Ctrl + Y |
+| 复制图片 / 保存为 PNG 或 JPEG | Enter 或 Ctrl + C / Ctrl + S |
+| 结束文字输入 / 换行 | Enter / Shift + Enter |
+| 取消当前操作 | Esc |
+
+</details>
 
 ## 贴图取字
 
-1. 按 **Ctrl + Alt + A**，拖出选区，按 **P** 将它贴在原处。也可以直接按 **Ctrl + Alt + V** 贴出剪贴板图片。
-2. 每张贴图都会在后台识别。识别较慢时右下角会暂时显示小圆点。鼠标移到文字上会变成文本光标，直接拖选，按 **Ctrl + C** 复制所选文字。支持反向选择、跨行选择、Shift 扩选及 Ctrl + A 全选。
-3. 双击文字选中该文字块，**双击非文字区域关闭贴图**。拖动空白位置移动，文字密集时按住 Alt 拖动。滚轮缩放，Esc 关闭。
-4. 未选中文本时 Ctrl + C 复制整张图片。Ctrl + Shift + C 始终复制图片。按 Ctrl + S 保存，或在贴图上右键选择操作。
-5. 只想取字时，按 **Ctrl + Alt + O** 并框选，或在截图工具栏按 **O**。结果直接在贴图上全选，无需打开识别面板。按 Ctrl + C 即可复制。
+每张贴图都会在后台识别。鼠标移到可选文字上时，指针会变成文本光标。支持跨行拖选、反向选择、按住 Shift 扩选和双击选中文字块。
 
-## 托盘菜单与快捷键
+- **复制文字**　拖选后按 Ctrl + C，按 Ctrl + A 可以全选。
+- **复制图片**　未选中文字时按 Ctrl + C。已有选区时，按 Ctrl + Shift + C 仍可复制整张图。
+- **移动和关闭**　文字密集时按住 Alt 拖动。双击非文字区域，或按 Esc、Ctrl + W 关闭当前贴图。
 
-| 默认按键 | 功能 |
-| --- | --- |
-| Ctrl + Alt + A | 区域截图，Windows 下也可单击窗口 |
-| Ctrl + Alt + O | 取字贴图，识别完成后预选全部文字 |
-| Ctrl + Alt + V | 剪贴板贴图 |
-| Ctrl + Alt + F | 全屏截图并进入标注 |
+识别适合横排中文、英文和数字。竖排、倾斜或低对比度文字可能会出现漏字或选区偏移，复杂表格和公式会按普通文字处理。
 
-右键托盘图标，选择“修改快捷键”，再点对应操作并按下新的组合键。Esc 取消。若原按键已被占用，菜单会标出冲突，程序每 5 秒重试。旧版本仍在运行时，请在保留好所需图片后从旧版菜单退出。快捷键保存在 Windows 的 `%LOCALAPPDATA%\RongPin\keys.json`，其他平台使用 `~/.config/RongPin/keys.json`。
+## 更多功能
 
-托盘还提供截图延时、长截图、区域录制、打开图片编辑或贴图、编辑剪贴板图片、最近截图、关闭所有贴图及退出。最近记录仅在本次运行的内存中保留，最多 5 张。
-
-## 截图和录制
-
-- 按住 Shift 拖动框选正方形，选区前按 C 复制色值。选区后可用方向键微调，Shift + 方向键移动 10 像素。Ctrl + A 全选。
-- 支持方框、椭圆、箭头、自由画笔、马赛克、文字。Enter 提交文字，Shift + Enter 换行。Ctrl + Z 撤销，Ctrl + Y 重做。Enter 或 Ctrl + C 复制图片，Ctrl + S 保存 PNG 或 JPG。
-- 长截图请避开固定顶栏和动画，框选滚动区后启动拼接，向下缓慢滚动并保留重叠内容。点击“完成”后可以滚轮缩放，Alt 拖动查看，按 0 恢复适应窗口。上限为 30000 像素高或 4000 万像素。
-- MP4 / GIF 录制不带声音。录制使用程序同目录或 PATH 下的 FFmpeg，MP4 使用 libx264，GIF 使用 palettegen 和 paletteuse。只有录制需要 FFmpeg。
-
-## 离线部署
-
-解压完整 Windows x64 便携包，保持 `RongPin.exe` 与 `runtime/win-x64/` 的相对位置。文字检测和识别模型编译在 EXE 中，ONNX Runtime CPU 库随包分发。Windows 不需要 OCR 语言包、Python、PaddlePaddle、PixPin 或网络连接。截图遮罩、标注工具和贴图在 Windows 上使用 WebView2。关闭最后一张贴图不会退出托盘进程，模型会在闲置约两分钟后释放。
-
-识别针对横排中文、英文和数字。选字坐标使用检测区域和 CTC 时序估计，竖排、倾斜、低对比度或特别密集的文字可能出现偏差。复杂表格及数学公式没有结构化还原。受系统保护的窗口可能无法截取。
+- **标注与编辑**　框选后可添加矩形、椭圆、箭头、画笔、文字和马赛克。托盘菜单也能打开本地图片或剪贴板图片。
+- **延时截图**　可设置 3、5 或 10 秒延时，方便截取悬浮菜单。
+- **滚动长截图**　框选滚动区域，避开固定顶栏，点击“开始滚动拼接”。缓慢向下滚动，保留部分重叠内容，点击“完成”后继续编辑。
+- **区域录制**　支持无声 MP4 和 GIF。仅录制需要 FFmpeg，将 `ffmpeg.exe` 放在程序旁边或加入 `PATH`。
+- **最近截图**　托盘菜单可重新打开最近使用的图片。记录仅在本次运行的内存中保留，最多 5 张，可以随时清空。
 
 ## 源码构建
 
-Rust 1.91.0。Windows x64 使用 MSVC 和 Windows SDK。项目内置该目标的 ONNX Runtime 文件。前端资源直接嵌入程序，不需要 Node 服务。
+Windows x64 需要 Rust 工具链（项目指定 1.91.0）、MSVC、Windows SDK 和 WebView2 运行时。仓库已包含该平台所需的 ONNX Runtime 动态库与 OCR 模型。
 
 ```powershell
+git clone https://github.com/Argrule/RongPin.git
+cd RongPin
 cargo build --locked --release
+.\target\release\RongPin.exe
+```
+
+构建时会把运行库复制到 `target/release/runtime/win-x64/`。如需便携包，在 PowerShell 7 中运行 `./scripts/package-windows.ps1`，压缩包会生成在 `target/` 下。
+
+GitHub Actions 在推送到 `main`、推送 `v*` 标签、向 `main` 提交拉取请求或手动触发时，自动编译、测试并打包 Windows x64 版本。
+
+<details>
+<summary>运行测试</summary>
+
+```powershell
 cargo test --locked --release --workspace
 cargo clippy --locked --release --workspace --all-targets -- -D warnings
 node tests/pin.cjs
 node tests/presentation.cjs
 ```
 
-构建产物在 `target/release/`，包括程序和相邻的 runtime 目录。Node 仅用于执行交互回归测试。启动 `cargo run --release --features pin-demo` 可使用内置测试图验证编辑器、P 贴图和 O 取字，开始前先退出同版本托盘程序。该功能默认关闭。额外执行 `cargo test --release --workspace -- --include-ignored` 会短暂录制桌面左上角 81 × 65 像素并验证两种编码，随后删除测试视频。
+Node.js 仅用于界面交互测试。退出托盘程序后，可执行 `cargo run --locked --release --features pin-demo` 打开示例图片，体验贴图和取字。
 
-- `ocr/` 是独立的 Rust 推理库。可单独执行 `cargo test --release -p rongpin-ocr`。测试覆盖浅色、深色、小字号、空白图和字符坐标。
-- `src/capture.rs` 隔离系统抓屏实现。Windows 使用 GDI 和 DWM，其余桌面目标使用 screenshots。自动探测窗口仅在 Windows 提供。
-- `src/tray.rs` 管理系统菜单。`src/ocr.rs` 负责后台队列及释放模型。`ui/pin.js` 处理文字命中、选择高亮与快捷键。
-- macOS 及 Linux 原生构建前，可在对应机器运行 `python3 scripts/runtime.py`，从校验过的 ONNX Runtime 1.22.0 发行包提取本机架构的动态库。此步骤只在构建时需要。macOS 使用 WKWebView，Linux 还需 GTK3、WebKitGTK 4.1、AppIndicator 及截图所需的系统库。不同桌面的录屏权限、Wayland 限制、托盘行为和缩放方式可能有差异。
-- 本次已在 Windows x64 实机验证。Linux x64 和 macOS 的运行库提取经过验证，尚未在这两个系统上编译、运行整套桌面应用。
+</details>
 
-模型来源、许可证和二进制校验值见 [第三方说明](licenses/README.md)。
+<details>
+<summary>macOS 和 Linux 构建说明（实验性）</summary>
+
+这两个平台的完整桌面应用尚未经过实机验证。请在目标系统上先运行 `python3 scripts/runtime.py` 准备对应架构的 ONNX Runtime，再执行 `cargo build --locked --release`。macOS 使用 WKWebView，Linux 还需要 GTK 3、WebKitGTK 4.1 和 AppIndicator 等系统依赖。窗口探测目前仅支持 Windows。
+
+</details>
+
+## 反馈与致谢
+
+欢迎通过 [GitHub Issues](https://github.com/Argrule/RongPin/issues) 提交问题或建议。遇到显示或取字问题时，请附上系统版本、屏幕缩放比例和复现步骤，示例图片请先遮盖隐私信息。
+
+感谢 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)、[RapidOCR](https://github.com/RapidAI/RapidOCR) 和 [ONNX Runtime](https://github.com/microsoft/onnxruntime)。模型来源、校验值与第三方许可证见[第三方组件说明](licenses/README.md)。
