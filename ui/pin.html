@@ -1,0 +1,99 @@
+<!doctype html><meta charset="utf-8" /><style>
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    user-select: none;
+    overflow: hidden;
+    background: #f3f4f5;
+    font:
+      13px 'Microsoft YaHei UI',
+      sans-serif;
+  }
+  img {
+    display: block;
+    object-fit: contain;
+    width: 100vw;
+    height: 100vh;
+    cursor: move;
+    -webkit-user-drag: none;
+  }
+  nav {
+    position: fixed;
+    top: 4px;
+    right: 4px;
+    display: none;
+    background: #222b2eee;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  body:hover nav {
+    display: flex;
+  }
+  button {
+    font: inherit;
+    color: white;
+    background: none;
+    border: 0;
+    padding: 6px 8px;
+    cursor: pointer;
+  }
+  button:hover {
+    background: #eb5b36;
+  }
+  span {
+    position: fixed;
+    bottom: 4px;
+    left: 4px;
+    padding: 4px;
+    background: #202729db;
+    color: white;
+    border-radius: 4px;
+  }
+  span:empty {
+    display: none;
+  }
+  @media (max-width: 195px) {
+    nav button:not(:last-child) {
+      display: none;
+    }
+  }</style
+><img draggable="false" title="拖动移动 · 滚轮缩放 · 右键或 Esc 关闭" />
+<nav>
+  <button data-c="ocr">识字</button><button data-c="copy">复制</button><button data-c="save">保存</button
+  ><button data-c="close">✕</button>
+</nav>
+<span></span>
+<script>
+  const send = (cmd, by) => window.ipc.postMessage(JSON.stringify({ cmd, by }))
+  let timer
+  window.receive = (v) => {
+    if (v.src) document.querySelector('img').src = v.src
+    else {
+      let t = document.querySelector('span')
+      t.textContent = v.tip || v.zoom + '%'
+      clearTimeout(timer)
+      timer = setTimeout(() => (t.textContent = ''), 800)
+    }
+  }
+  onmousedown = (e) => {
+    if (!e.button && e.target.tagName == 'IMG') send('drag')
+  }
+  onclick = (e) => {
+    if (e.target.dataset.c) send(e.target.dataset.c)
+  }
+  oncontextmenu = (e) => {
+    e.preventDefault()
+    send('close')
+  }
+  onwheel = (e) => send('zoom', e.deltaY > 0 ? 1 / 1.1 : 1.1)
+  onkeydown = (e) => {
+    let a = { Escape: 'close', c: 'copy', s: 'save', o: 'ocr' }[e.key]
+    if (a) {
+      e.preventDefault()
+      send(a)
+    }
+  }
+  send('ready')
+</script>
