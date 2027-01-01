@@ -21,10 +21,10 @@
           'Microsoft YaHei UI',
           sans-serif;
       }
-      img[hidden] {
+      canvas[hidden] {
         display: none;
       }
-      img {
+      canvas {
         display: block;
         object-fit: contain;
         width: 100vw;
@@ -99,6 +99,40 @@
         padding: 6px 12px;
         width: 100%;
       }
+      #sample {
+        position: fixed;
+        pointer-events: none;
+        background: #15282e;
+        color: white;
+        padding: 4px;
+        border-radius: 6px;
+        text-align: center;
+      }
+      #sample canvas {
+        display: block;
+        width: 110px;
+        height: 70px;
+        image-rendering: pixelated;
+      }
+      #sample::after {
+        content: '';
+        position: absolute;
+        top: 34px;
+        left: 54px;
+        width: 8px;
+        height: 8px;
+        border: 1px solid white;
+        outline: 1px solid black;
+      }
+      nav {
+        min-width: min(176px, 100vw);
+        overflow-x: hidden;
+      }
+      nav hr {
+        border: 0;
+        border-top: 1px solid #e6eceb;
+        margin: 3px 5px;
+      }
       button:hover {
         background: #e9f1fd;
       }
@@ -108,14 +142,44 @@
     </style>
   </head>
   <body>
-    <img id="picture" draggable="false" alt="" hidden />
+    <canvas id="picture" width="0" height="0" hidden></canvas>
     <div id="selection"></div>
     <div id="busy" hidden></div>
     <output></output>
+    <div id="sample" hidden><canvas width="11" height="7"></canvas><span></span></div>
+    <div
+      id="crop"
+      hidden
+      style="
+        position: fixed;
+        pointer-events: none;
+        border: 2px solid #ff6737;
+        box-shadow: 0 0 0 100vmax #0d18255c;
+      "
+    ></div>
     <nav hidden>
-      <button data-do="text">复制选中文字</button><button data-do="all">全选文字</button
-      ><button data-do="copy">复制图片</button><button data-do="save">另存为…</button
-      ><button data-do="close">关闭贴图</button>
+      <button data-do="text">复制选中文字</button>
+      <button data-do="all">全选文字</button>
+      <button data-do="copy">复制图片</button>
+      <button data-do="save">另存为…</button>
+      <button data-do="quickSave">快速保存</button>
+      <hr />
+      <button data-do="edit">标注副本　Space</button>
+      <button data-do="crop">裁剪贴图</button>
+      <button data-do="undo">撤销上次变换　Ctrl+Z</button>
+      <button data-do="replace">替换图片　Ctrl+V</button>
+      <button data-do="rotateRight">向右旋转　1</button>
+      <button data-do="rotateLeft">向左旋转　2</button>
+      <button data-do="flipX">水平翻转　3</button>
+      <button data-do="flipY">垂直翻转　4</button>
+      <button data-do="gray">转为灰度　5</button>
+      <button data-do="invert">颜色反转　6</button>
+      <hr />
+      <button data-do="thumb">缩略图／恢复</button>
+      <button data-do="reset">还原大小和透明度</button>
+      <button data-do="top">切换置顶</button>
+      <button data-do="through">鼠标穿透（托盘解除）</button>
+      <button data-do="close">关闭贴图</button>
     </nav>
     <script>
       /*PIN*/

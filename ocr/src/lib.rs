@@ -48,6 +48,10 @@ pub fn runtime_relative() -> PathBuf {
 }
 fn session(model: &[u8]) -> Result<Session> {
     Ok(Session::builder()?
+        // Avoid keeping peak-size detection buffers for the entire idle timeout.
+        .with_execution_providers([ort::execution_providers::CPUExecutionProvider::default()
+            .with_arena_allocator(false)
+            .build()])?
         .with_intra_threads(3)?
         .with_inter_threads(1)?
         .with_config_entry("session.intra_op.allow_spinning", "0")?

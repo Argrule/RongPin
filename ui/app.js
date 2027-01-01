@@ -2,6 +2,12 @@
 const $ = (id) => document.getElementById(id)
 const send = (cmd, extra = {}) => window.ipc.postMessage(JSON.stringify({ cmd, ...extra }))
 const paths = {
+  more: 'M5 11h1v2H5zM11 11h1v2h-1zM17 11h1v2h-1z',
+  line: 'M4 20L20 4',
+  highlighter: 'M4 16L15 5l5 5L9 21H4Zm3-3 5 5M3 21h15',
+  blur: 'M12 3C10 7 5 11 5 15a7 7 0 0 0 14 0C19 11 14 7 12 3ZM9 15q0 2 2 3',
+  number: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M10 10l2-2v8M10 16h4',
+  eraser: 'M3 14l10-10 8 8-8 8H9zM8 9l8 8M12 20h9',
   scan: 'M8 3H5Q3 3 3 5V8M16 3H19Q21 3 21 5V8M21 16V19Q21 21 19 21H16M8 21H5Q3 21 3 19V16M7 12H17',
   ocr: 'M8 3H3V8M16 3H21V8M21 16V21H16M8 21H3V16M8 8H16M12 8V17M10 17H14',
   close: 'M5 5L19 19M19 5L5 19',
@@ -100,11 +106,11 @@ function float(el, x, y) {
 }
 function arrange() {
   if (!img) return
-  cv.width = Math.round(innerWidth * devicePixelRatio)
-  cv.height = Math.round(innerHeight * devicePixelRatio)
+  const width = file ? Math.round(innerWidth * devicePixelRatio) : img.width
+  const height = file ? Math.round(innerHeight * devicePixelRatio) : img.height
+  if (cv.width !== width) cv.width = width
+  if (cv.height !== height) cv.height = height
   if (!file) {
-    cv.width = img.width
-    cv.height = img.height
     view = { x: 0, y: 0, k: 1 }
   } else {
     const k = Math.min((cv.width - 70) / img.width, (cv.height - 180) / img.height, 2)
@@ -116,16 +122,22 @@ function arrange() {
 onresize = () => {
   if (!$('editor').hidden && img) arrange()
 }
-let currentFrame = null
+let currentFrame = null,
+  lastArea = null,
+  extras = false,
+  rgbMode = false,
+  lastPointer = null
+const widths = [2, 3, 5, 8, 12, 16, 24],
+  fonts = [14, 18, 24, 32, 42, 56, 72]
 function reveal(v) {
   window.afterFrame(() => {
     if (currentFrame === v.frame) send('display', { frame: v.frame })
   })
 }
 async function screen(v) {
-  const source = new Image()
+  const source = document.createElement('canvas')
   try {
-    await window.prepareImage(source, v.src)
+    await window.prepareImage(source, v)
   } catch {
     if (currentFrame === v.frame) send('cancel')
     return
@@ -133,6 +145,9 @@ async function screen(v) {
   if (currentFrame !== v.frame) return
   page('editor')
   img = source
+  extras = false
+  lastArea = v.lastArea
+  lastPointer = null
   mode = v.kind || 'capture'
   file = v.type === 'image'
   hover = box = drag = draft = writing = null
@@ -181,7 +196,47 @@ function paint(c, m) {
   c.beginPath()
   if (type === 'box') c.rect(r.x, r.y, r.w, r.h)
   if (type === 'ellipse') c.ellipse(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, r.h / 2, 0, 0, 2 * Math.PI)
-  if (type === 'pen') {
+  if (type === 'line') {
+    c.moveTo(a.x, a.y)
+    c.lineTo(b.x, b.y)
+  }
+  if (type === 'number') {
+    const radius = 10 + size
+    c.arc(a.x, a.y, radius, 0, Math.PI * 2)
+    c.fill()
+    c.fillStyle = color === '#ffffff' ? '#202a2a' : '#fff'
+    c.font = 'bold ' + Math.round(radius * 1.15) + 'px Arial'
+    c.textAlign = 'center'
+    c.textBaseline = 'middle'
+    c.fillText(String(m.number), a.x, a.y, radius * 1.75)
+    c.restore()
+    return
+  }
+  if (type === 'blur' && r.w && r.h) {
+    c.rect(r.x, r.y, r.w, r.h)
+    c.clip()
+    c.filter = 'blur(' + Math.max(2, size * 1.6) + 'px)'
+    c.drawImage(img, 0, 0)
+    c.restore()
+    return
+  }
+  if (type === 'eraser') {
+    const radius = size * 2 + 4
+    for (const p of m.points) {
+      c.moveTo(p.x + radius, p.y)
+      c.arc(p.x, p.y, radius, 0, Math.PI * 2)
+    }
+    c.clip()
+    c.clearRect(0, 0, img.width, img.height)
+    c.drawImage(img, 0, 0)
+    c.restore()
+    return
+  }
+  if (type === 'pen' || type === 'highlighter') {
+    if (type === 'highlighter') {
+      c.globalAlpha = 0.4
+      c.lineWidth = size * 4 + 6
+    }
     c.moveTo(a.x, a.y)
     for (const p of m.points) c.lineTo(p.x, p.y)
     c.lineTo(b.x + 0.01, b.y)
@@ -273,7 +328,6 @@ function draw() {
   c.restore()
 }
 function extract() {
-  finishText()
   const out = document.createElement('canvas')
   out.width = box.w
   out.height = box.h
@@ -347,6 +401,9 @@ function toolbar() {
     pen: '画笔',
     mosaic: '马赛克',
     text: '文字',
+    ...(extras
+      ? { line: '直线', highlighter: '荧光笔', blur: '模糊', number: '自动编号', eraser: '橡皮擦' }
+      : {}),
   })) {
     const key = k === 'move' ? '' : k
     toolButton(
@@ -361,6 +418,17 @@ function toolbar() {
       tool === key,
     )
   }
+  toolButton(
+    tools,
+    'more',
+    '更多标注工具',
+    () => {
+      extras = !extras
+      if (!extras && ['line', 'highlighter', 'blur', 'number', 'eraser'].includes(tool)) tool = ''
+      toolbar()
+    },
+    extras,
+  )
   separator()
   toolButton(tools, 'undo', '撤销  Ctrl+Z', undo).disabled = !marks.length
   toolButton(tools, 'redo', '重做  Ctrl+Y', redoMark).disabled = !redo.length
@@ -381,7 +449,7 @@ function toolbar() {
   toolButton(tools, 'close', '取消  Esc', cancel)
   toolButton(tools, 'check', '复制到剪贴板  Enter', () => output('copy'), false, '复制', true)
   if (tool) {
-    if (tool !== 'mosaic')
+    if (!['mosaic', 'eraser', 'blur'].includes(tool)) {
       for (const c of ['#f44732', '#ffb31a', '#19b579', '#2984ff', '#aa54ec', '#182126', '#ffffff']) {
         const b = toolButton(
           opts,
@@ -396,9 +464,18 @@ function toolbar() {
         b.classList.add('swatch')
         b.innerHTML = '<em style="background:' + c + '"></em>'
       }
+      const picker = document.createElement('input')
+      picker.type = 'color'
+      picker.title = '自定义颜色'
+      picker.style.cssText =
+        'width:26px;height:25px;padding:1px;background:none;border:none;cursor:pointer'
+      picker.value = color
+      picker.oninput = () => (color = picker.value)
+      opts.append(picker)
+    }
     const sel = document.createElement('select'),
       isText = tool === 'text'
-    for (const n of isText ? [14, 18, 24, 32, 42, 56, 72] : [2, 3, 5, 8, 12]) {
+    for (const n of isText ? fonts : widths) {
       const op = new Option(n + ' px', n)
       sel.add(op)
     }
@@ -446,11 +523,12 @@ function cancel() {
 function output(cmd) {
   if (pending || !box) return
   try {
-    const src = extract()
+    finishText()
+    const src = marks.length ? extract() : undefined
     pending = cmd
     const pin = cmd === 'pin' || cmd === 'pickText'
     if (pin || cmd === 'copy') hideTools()
-    send(cmd, { src, area: pin && !file ? box : null })
+    send(cmd, { src, area: box, file, frame: currentFrame })
   } catch (e) {
     pending = null
     positionTools()
@@ -464,6 +542,7 @@ function pinSelection() {
   if (box && !drag && !writing && !$('editor').hidden) output('pin')
 }
 function magnify(e, p) {
+  lastPointer = e
   const node = $('loupe'),
     c = node.firstElementChild.getContext('2d')
   c.imageSmoothingEnabled = false
@@ -471,12 +550,13 @@ function magnify(e, p) {
   c.fillRect(0, 0, 126, 84)
   c.drawImage(img, p.x - 10, p.y - 7, 21, 14, 0, 0, 126, 84)
   const rgb = c.getImageData(63, 45, 1, 1).data
-  node.lastElementChild.textContent =
-    '#' +
-    Array.from(rgb.slice(0, 3))
-      .map((n) => n.toString(16).padStart(2, '0'))
-      .join('')
-      .toUpperCase()
+  node.lastElementChild.textContent = rgbMode
+    ? Array.from(rgb.slice(0, 3)).join(', ')
+    : '#' +
+      Array.from(rgb.slice(0, 3))
+        .map((n) => n.toString(16).padStart(2, '0'))
+        .join('')
+        .toUpperCase()
   c.strokeStyle = '#ff5722'
   c.strokeRect(60.5, 42.5, 6, 6)
   node.style.display = 'block'
@@ -508,6 +588,22 @@ function constrainImage() {
   view.y = h < cv.height ? (cv.height - h) / 2 : clamp(view.y, cv.height - h, 0)
 }
 cv.onwheel = (e) => {
+  if (tool && !drag && !writing && !pending && box) {
+    e.preventDefault()
+    const sizes = tool === 'text' ? fonts : widths
+    const n =
+      sizes[
+        clamp(
+          sizes.indexOf(tool === 'text' ? font : weight) + (e.deltaY < 0 ? 1 : -1),
+          0,
+          sizes.length - 1,
+        )
+      ]
+    if (tool === 'text') font = n
+    else weight = n
+    toolbar()
+    return
+  }
   if (!file || pending || drag || writing || !img) return
   e.preventDefault()
   const min = Math.min((cv.width - 70) / img.width, (cv.height - 180) / img.height, 2)
@@ -555,7 +651,15 @@ cv.onpointerdown = (e) => {
     label.focus()
     return
   } else {
-    draft = { type: tool, a: p, b: p, points: [p], size: weight, color }
+    draft = {
+      type: tool,
+      number: tool === 'number' ? marks.filter((m) => m.type === 'number').length + 1 : undefined,
+      a: p,
+      b: p,
+      points: [p],
+      size: weight,
+      color,
+    }
     drag = { type: 'draw', a: p }
   }
   cv.setPointerCapture(e.pointerId)
@@ -626,7 +730,15 @@ cv.onpointermove = (e) => {
     }
   } else if (draft) {
     draft.b = p
-    if (tool === 'pen') draft.points.push(p)
+    if (tool === 'eraser') {
+      const last = draft.points.at(-1)
+      const count = Math.ceil(Math.hypot(p.x - last.x, p.y - last.y) / (draft.size * 2 + 4))
+      for (let i = 1; i <= count; i++)
+        draft.points.push({
+          x: last.x + ((p.x - last.x) * i) / count,
+          y: last.y + ((p.y - last.y) * i) / count,
+        })
+    } else if (tool === 'pen' || tool === 'highlighter') draft.points.push(p)
   }
   draw()
 }
@@ -731,6 +843,32 @@ onkeydown = (e) => {
     return
   }
   if (drag) return
+  if (k === 'shift' && !e.repeat && lastPointer && $('loupe').style.display === 'block') {
+    rgbMode = !rgbMode
+    magnify(lastPointer, point(lastPointer))
+    return
+  }
+  if ((k === ',' || k === '.') && !marks.length && !e.ctrlKey && !e.altKey) {
+    send('history', { older: k === ',' })
+    return
+  }
+  if (k === 'r' && !file && !e.ctrlKey && !marks.length) {
+    if (!lastArea || lastArea.x + lastArea.w > img.width || lastArea.y + lastArea.h > img.height)
+      return tip('没有可用的上次选区')
+    box = { ...lastArea }
+    selectDone()
+    return
+  }
+  if (k === ' ' && box && !e.repeat) {
+    e.preventDefault()
+    if (tools.style.visibility === 'hidden') positionTools()
+    else hideTools()
+    return
+  }
+  if (!box && !e.ctrlKey && !e.metaKey && !e.altKey && ['w', 'a', 's', 'd'].includes(k)) {
+    send('cursor', { x: k === 'a' ? -1 : k === 'd' ? 1 : 0, y: k === 'w' ? -1 : k === 's' ? 1 : 0 })
+    return
+  }
   if (!box && k === 'c' && $('loupe').style.display === 'block') {
     send('color', { text: $('loupe').lastElementChild.textContent })
     return
@@ -752,7 +890,12 @@ onkeydown = (e) => {
     else output('copy')
   } else if (e.ctrlKey && k === 's') {
     e.preventDefault()
-    output('save')
+    output(e.shiftKey ? 'quickSave' : 'save')
+  } else if (e.ctrlKey && e.shiftKey && k === 'z') {
+    marks = []
+    redo = []
+    draw()
+    toolbar()
   } else if (e.ctrlKey && k === 'z') undo()
   else if (e.ctrlKey && k === 'y') redoMark()
   else if (((e.ctrlKey || e.metaKey) && k === 't') || (!e.ctrlKey && !e.metaKey && k === 'p')) {
@@ -760,6 +903,23 @@ onkeydown = (e) => {
     pinSelection()
   } else if (!e.ctrlKey && !e.metaKey && k === 'o') recognize()
   else if (k.startsWith('arrow')) {
+    e.preventDefault()
+    if (e.ctrlKey) {
+      const d = e.shiftKey ? -1 : 1
+      if (k === 'arrowleft' && box.x >= d && box.w + d >= 2) {
+        box.x -= d
+        box.w += d
+      }
+      if (k === 'arrowup' && box.y >= d && box.h + d >= 2) {
+        box.y -= d
+        box.h += d
+      }
+      if (k === 'arrowright') box.w = clamp(box.w + d, 2, img.width - box.x)
+      if (k === 'arrowdown') box.h = clamp(box.h + d, 2, img.height - box.y)
+      draw()
+      positionTools()
+      return
+    }
     const n = e.shiftKey ? 10 : 1
     box.x = clamp(box.x + (k === 'arrowright' ? n : k === 'arrowleft' ? -n : 0), 0, img.width - box.w)
     box.y = clamp(box.y + (k === 'arrowdown' ? n : k === 'arrowup' ? -n : 0), 0, img.height - box.h)
@@ -770,6 +930,9 @@ onkeydown = (e) => {
 window.receive = (v) => {
   if (v.frame != null) currentFrame = v.frame
   switch (v.type) {
+    case 'card':
+      window.makeCard(v.text)
+      break
     case 'pinSelection':
       pinSelection()
       break
@@ -784,6 +947,7 @@ window.receive = (v) => {
     case 'reset':
       currentFrame = null
       page('')
+      if (img) img.width = img.height = 0
       img = box = pending = writing = drag = null
       cv.width = cv.height = 1
       marks = []

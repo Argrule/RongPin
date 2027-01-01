@@ -4,8 +4,22 @@ use global_hotkey::{hotkey::HotKey, GlobalHotKeyManager};
 use std::{fs, path::PathBuf};
 
 // The order is also the on-disk order in keys.json. Append new actions.
-pub const ACTIONS: [&str; 5] = ["capture", "ocr", "clipPin", "full", "quickCopy"];
-const DEFAULTS: [&str; ACTIONS.len()] = ["F1", "Ctrl+Alt+O", "F3", "Ctrl+Alt+F", "Ctrl+F1"];
+pub const ACTIONS: [&str; 6] = [
+    "capture",
+    "ocr",
+    "clipPin",
+    "full",
+    "quickCopy",
+    "togglePins",
+];
+const DEFAULTS: [&str; ACTIONS.len()] = [
+    "F1",
+    "Ctrl+Alt+O",
+    "F3",
+    "Ctrl+Alt+F",
+    "Ctrl+F1",
+    "Shift+F3",
+];
 type Labels = [String; ACTIONS.len()];
 
 fn load_labels(data: &[u8]) -> Labels {
@@ -13,7 +27,9 @@ fn load_labels(data: &[u8]) -> Labels {
         return current;
     }
     let mut labels = DEFAULTS.map(str::to_owned);
-    if let Ok(mut previous) = serde_json::from_slice::<[String; 4]>(data) {
+    if let Ok(previous) = serde_json::from_slice::<[String; 5]>(data) {
+        labels[..5].clone_from_slice(&previous);
+    } else if let Ok(mut previous) = serde_json::from_slice::<[String; 4]>(data) {
         // Only migrate legacy defaults. A user binding on another action wins.
         for (i, old) in [(0, "Ctrl+Alt+A"), (2, "Ctrl+Alt+V")] {
             if previous[i] == old && !previous.iter().any(|key| key == DEFAULTS[i]) {
@@ -116,7 +132,17 @@ mod tests {
     #[test]
     fn defaults_are_distinct_and_parseable() {
         let labels = load_labels(b"");
-        assert_eq!(labels, ["F1", "Ctrl+Alt+O", "F3", "Ctrl+Alt+F", "Ctrl+F1"]);
+        assert_eq!(
+            labels,
+            [
+                "F1",
+                "Ctrl+Alt+O",
+                "F3",
+                "Ctrl+Alt+F",
+                "Ctrl+F1",
+                "Shift+F3"
+            ]
+        );
         let mut ids = std::collections::HashSet::new();
         for label in labels {
             assert!(ids.insert(label.parse::<HotKey>().unwrap().id()));
@@ -130,12 +156,12 @@ mod tests {
         let custom = br#"["Ctrl+Alt+A","F1","Ctrl+Alt+V","F8"]"#;
         assert_eq!(
             load_labels(custom),
-            ["Ctrl+Alt+A", "F1", "F3", "F8", "Ctrl+F1"]
+            ["Ctrl+Alt+A", "F1", "F3", "F8", "Ctrl+F1", "Shift+F3"]
         );
         let current = br#"["Ctrl+Alt+A","F9","Ctrl+Alt+V","F8","F10"]"#;
         assert_eq!(
             load_labels(current),
-            ["Ctrl+Alt+A", "F9", "Ctrl+Alt+V", "F8", "F10"]
+            ["Ctrl+Alt+A", "F9", "Ctrl+Alt+V", "F8", "F10", "Shift+F3"]
         );
     }
 }

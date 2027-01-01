@@ -3,6 +3,7 @@ mod capture;
 mod keys;
 mod media;
 mod ocr;
+mod pins;
 mod session;
 mod tray;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use wry::WebViewBuilderExtWindows;
 use anyhow::{ensure, Context, Result};
 use capture::Area;
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
+use media::Photo;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -49,7 +51,7 @@ enum Msg {
     Recognized(WindowId, u64, Result<Vec<rongpin_ocr::Line>>),
     Timeout(u64),
     RetryKeys,
-    Shot(Result<Value>),
+    Shot(Result<(Photo, Value)>),
     Done(Result<session::Output>),
     Reply(Value),
 }
@@ -122,6 +124,7 @@ impl View {
         } else {
             include_str!("../ui/index.html")
                 .replace("/*STYLE*/", include_str!("../ui/style.css"))
+                .replace("/*CARD*/", include_str!("../ui/card.js"))
                 .replace("/*APP*/", include_str!("../ui/app.js"))
         };
         let builder = WebViewBuilder::new_with_web_context(context);
@@ -162,7 +165,9 @@ impl View {
     }
     // Require a matching first-frame acknowledgement for every presentation.
     // The same host is reused for capture, settings, notifications and recording.
-    fn present(&mut self, mut data: Value) {
+    fn prepare(&mut self, data: &mut Value) {
+        #[cfg(windows)]
+        self.low_memory(false);
         // A reused WebView can retain its last GPU surface while hidden. Let
         // it render at the new bounds without exposing the previous screenshot.
         #[cfg(windows)]
@@ -172,7 +177,44 @@ impl View {
         self.frame += 1;
         self.awaiting_frame = true;
         data["frame"] = json!(self.frame);
+    }
+    fn present(&mut self, mut data: Value) {
+        self.prepare(&mut data);
         self.send(data);
+    }
+    fn present_image(&mut self, mut data: Value, img: &Photo) -> Result<()> {
+        self.prepare(&mut data);
+        data["pixels"] = json!([img.width(), img.height()]);
+        #[cfg(windows)]
+        if media::share(&self.web, img, &data).is_ok() {
+            return Ok(());
+        }
+        data["src"] = json!(media::encode(img)?);
+        self.send(data);
+        Ok(())
+    }
+    #[cfg(windows)]
+    fn low_memory(&self, idle: bool) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        };
+        use windows::core::Interface;
+        use wry::WebViewExtWindows;
+        unsafe {
+            if let Ok(core) = self
+                .web
+                .controller()
+                .CoreWebView2()
+                .and_then(|v| v.cast::<ICoreWebView2_19>())
+            {
+                let _ = core.SetMemoryUsageTargetLevel(if idle {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                });
+            }
+        }
     }
     fn conceal(&mut self) {
         self.awaiting_frame = false;
@@ -204,12 +246,17 @@ impl View {
 }
 struct Pin {
     view: View,
-    src: Arc<String>,
+    src: Photo,
     serial: u64,
     select_all: bool,
+    lifetime: Arc<()>,
+    undo: Option<(Photo, f64)>,
     w: u32,
     h: u32,
     scale: f64,
+    thumbnail: bool,
+    through: bool,
+    top: bool,
 }
 struct App {
     view: View,
@@ -221,7 +268,12 @@ struct App {
     tray: tray::Tray,
     worker: mpsc::Sender<ocr::Job>,
     serial: u64,
-    history: Vec<String>,
+    history: Vec<Photo>,
+    original: Option<Photo>,
+    last_area: Option<Area>,
+    last_closed: Option<Photo>,
+    quick_dir: Option<PathBuf>,
+    recent_index: Option<usize>,
     timeout: u64,
     mode: &'static str,
 
@@ -239,6 +291,8 @@ impl App {
     }
     fn hide(&mut self) {
         self.mode = "idle";
+        self.recent_index = None;
+        self.original = None;
         self.view.conceal();
         if let Some(id) = self.handoff.take() {
             self.pins.remove(&id);
@@ -246,6 +300,8 @@ impl App {
         self.view.win.set_content_protection(false);
         self.view.win.set_always_on_top(false);
         self.view.send(json!({"type":"reset"}));
+        #[cfg(windows)]
+        self.view.low_memory(true);
     }
     fn popup(&mut self, target: &Target, v: Value, bind: bool) {
         let win = &self.view.win;
@@ -303,20 +359,22 @@ impl App {
             if !delay.is_zero() {
                 thread::sleep(delay);
             }
-            let shot = capture::grab(area).and_then(|img| {
+            let shot = capture::grab(area).map(|img| {
                 let windows = capture::windows_on_screen();
-                Ok(json!({
-                    "type": "screen",
-                    "src": media::encode(&img)?,
-                    "area": area,
-                    "windows": windows,
-                    "kind": kind
-                }))
+                (
+                    Arc::new(img),
+                    json!({
+                        "type": "screen",
+                        "area": area,
+                        "windows": windows,
+                        "kind": kind
+                    }),
+                )
             });
             let _ = proxy.send_event(Msg::Shot(shot));
         });
     }
-    fn editor(&mut self, mut data: Value) {
+    fn editor(&mut self, img: Photo, mut data: Value) -> Result<()> {
         if self.mode == "idle" {
             self.screen = capture::desktop();
         }
@@ -331,20 +389,24 @@ impl App {
         if let Ok(pos) = win.cursor_position() {
             data["cursor"] = json!({"x":pos.x-self.screen.x as f64,"y":pos.y-self.screen.y as f64});
         }
-        self.view.present(data);
+        if data["type"] == "screen" {
+            data["lastArea"] = json!(self.last_area);
+        }
+        if let Err(e) = self.view.present_image(data, &img) {
+            self.hide();
+            return Err(e);
+        }
+        self.original = Some(img);
+        Ok(())
     }
     fn pin(
         &mut self,
         target: &Target,
-        src: String,
+        src: Photo,
         at: Option<Area>,
         select_all: bool,
     ) -> Result<()> {
-        let (w, h) = if let Some(r) = at {
-            (r.w, r.h)
-        } else {
-            media::decode(&src)?.dimensions()
-        };
+        let (w, h) = src.dimensions();
         let view = View::new(target, &self.proxy, &mut self.ctx, true)?;
         let m = view.win.primary_monitor().context("找不到显示器")?;
         let mut scale = (m.size().width as f64 * 0.7 / w as f64)
@@ -375,18 +437,27 @@ impl App {
             view.win.id(),
             Pin {
                 view,
-                src: Arc::new(src),
+                src,
                 serial: self.serial,
                 select_all,
+                lifetime: Arc::new(()),
+                undo: None,
                 w,
                 h,
                 scale,
+                thumbnail: false,
+                through: false,
+                top: true,
             },
         );
         Ok(())
     }
     fn remove_pin(&mut self, id: WindowId) {
-        self.pins.remove(&id);
+        if let Some(p) = self.pins.remove(&id) {
+            if self.handoff != Some(id) {
+                self.last_closed = Some(p.src);
+            }
+        }
         if self.handoff == Some(id) {
             self.handoff = None;
             self.hide();
@@ -397,14 +468,24 @@ impl App {
             return Ok(());
         };
         match cmd {
+            "replace" | "rotateRight" | "rotateLeft" | "flipX" | "flipY" | "gray" | "invert"
+            | "crop" | "undo" => {
+                p.transform(cmd, v)?;
+                p.lifetime = Arc::new(());
+                self.serial += 1;
+                p.serial = self.serial;
+                p.select_all = false;
+                return self.pin_command(id, "ready", v);
+            }
             "ready" => {
                 p.view
-                    .present(json!({"src":p.src.as_str(),"selectAll":p.select_all}));
+                    .present_image(json!({"selectAll":p.select_all}), &p.src)?;
                 self.worker
                     .send(ocr::Job {
                         id,
                         serial: p.serial,
                         image: Arc::downgrade(&p.src),
+                        lifetime: Arc::downgrade(&p.lifetime),
                     })
                     .map_err(|_| anyhow::anyhow!("识别线程已停止"))?;
             }
@@ -430,26 +511,31 @@ impl App {
                 }
                 anyhow::bail!("贴图加载失败，请重试");
             }
-            "close" => self.remove_pin(id),
+            "close" => {
+                if v["destroy"] == true {
+                    self.pins.remove(&id);
+                }
+                self.remove_pin(id);
+            }
+            "edit" if self.mode == "idle" => {
+                let img = p.src.clone();
+                self.editor(img, json!({"type":"image"}))?;
+            }
+            "quickSave" => {
+                if media::quick_save(&mut self.quick_dir, &p.src)? {
+                    p.view.send(json!({"tip":"已保存到快速保存目录"}));
+                }
+            }
             "drag" => {
                 let _ = p.view.win.drag_window();
             }
-            "zoom" => {
-                let s = (p.scale * v["by"].as_f64().unwrap_or(1.)).clamp(0.01, 8.);
-                if s * p.w.max(p.h) as f64 > 8000. {
-                    return Ok(());
-                }
-                let (w, h) = pin_size(p.w, p.h, s);
-                p.view.win.set_inner_size(PhysicalSize::new(w, h));
-                p.scale = s;
-                p.view.send(json!({"zoom":(s*100.).round()}));
-            }
+            "zoom" | "reset" | "thumb" | "nudge" | "through" | "top" => p.control(cmd, v)?,
             "copy" => {
-                media::copy(&media::decode(&p.src)?)?;
+                media::copy(&p.src)?;
                 p.view.send(json!({"tip":"已复制"}));
             }
             "save" => {
-                media::save(&p.view.win, &media::decode(&p.src)?)?;
+                media::save(&p.view.win, &p.src)?;
             }
             "copyText" => {
                 if let Some(text) = v["text"].as_str().filter(|s| !s.is_empty()) {
@@ -479,6 +565,7 @@ impl App {
         self.view.conceal();
         let win = &self.view.win;
         self.mode = "session";
+        self.original = None;
         win.set_content_protection(true);
         let s = win.scale_factor();
         let (w, h) = ((394. * s) as u32, (58. * s) as u32);
@@ -559,7 +646,8 @@ impl App {
             }
             Msg::Shot(result) => {
                 if self.mode == "loading" {
-                    self.editor(result?);
+                    let (img, data) = result?;
+                    self.editor(img, data)?;
                 }
                 return Ok(());
             }
@@ -572,7 +660,7 @@ impl App {
                 match result? {
                     session::Output::Cancelled => self.hide(),
                     session::Output::Image(img) => {
-                        self.editor(json!({"type":"image","src":media::encode(&img)?}))
+                        self.editor(Arc::new(img), json!({"type":"image"}))?
                     }
                     session::Output::File(path) => {
                         self.hide();
@@ -601,7 +689,20 @@ impl App {
         };
         let cmd = v["cmd"].as_str().unwrap_or("");
         if let Some(id) = id.filter(|&id| id != self.view.win.id()) {
-            self.pin_command(id, cmd, &v)?;
+            if let Err(e) = self.pin_command(id, cmd, &v) {
+                if cmd == "ready" {
+                    self.pins.remove(&id);
+                    if self.handoff == Some(id) {
+                        self.handoff = None;
+                    }
+                    return Err(e);
+                }
+                if let Some(p) = self.pins.get(&id) {
+                    p.view.send(json!({"tip":format!("{e:#}")}));
+                } else {
+                    return Err(e);
+                }
+            }
             #[cfg(feature = "pin-demo")]
             if cmd == "close" && self.pins.is_empty() {
                 *flow = ControlFlow::Exit;
@@ -649,11 +750,12 @@ impl App {
         }
         if let Some(i) = index("recent") {
             if let Some(src) = self.history.get(i) {
-                self.editor(json!({"type":"image","src":src}));
+                self.recent_index = Some(i);
+                self.editor(src.clone(), json!({"type":"image"}))?;
             }
             return Ok(());
         }
-        let src = || v["src"].as_str().unwrap_or("");
+
         match cmd {
             "ready" => {
                 if self.mode == "init" {
@@ -665,7 +767,7 @@ impl App {
                     {
                         let img = image::load_from_memory(include_bytes!("../tests/ocr.png"))?
                             .into_rgba8();
-                        self.editor(json!({"type":"image","src":media::encode(&img)?}));
+                        self.editor(Arc::new(img), json!({"type":"image"}))?;
                     }
                 }
             }
@@ -684,6 +786,15 @@ impl App {
                     *flow = ControlFlow::Exit;
                 }
             }
+            "cursor" if self.mode == "editor" => {
+                if let Ok(pos) = target.cursor_position() {
+                    let delta = |key: &str| v[key].as_i64().unwrap_or(0).clamp(-1, 1) as f64;
+                    let _ = self.view.win.set_cursor_position(PhysicalPosition::new(
+                        pos.x - self.screen.x as f64 + delta("x"),
+                        pos.y - self.screen.y as f64 + delta("y"),
+                    ));
+                }
+            }
             "drag" => {
                 let _ = self.view.win.drag_window();
             }
@@ -694,14 +805,56 @@ impl App {
                     *flow = ControlFlow::Exit;
                 }
             }
+            "togglePins" => self.toggle_pins(),
+            "recover" => {
+                if let Some(src) = self.last_closed.clone() {
+                    self.pin(target, src, None, false)?;
+                    self.last_closed = None;
+                }
+            }
+            "unlock" => {
+                for p in self.pins.values_mut() {
+                    if p.through {
+                        p.control("through", &Value::Null)?;
+                    }
+                }
+            }
+            "rescue" => {
+                for p in self.pins.values() {
+                    p.rescue(target);
+                }
+            }
+            "saveFolder" => {
+                if let Some(dir) = media::choose_folder() {
+                    self.quick_dir = Some(dir);
+                }
+            }
+            "history" if self.mode == "editor" => {
+                let prev = v["older"] == true;
+                let i = match self.recent_index {
+                    None if prev => 0,
+                    Some(n) if prev => n + 1,
+                    Some(n) if n > 0 => n - 1,
+                    _ => self.history.len(),
+                };
+                if let Some(src) = self.history.get(i).cloned() {
+                    self.recent_index = Some(i);
+                    self.editor(src, json!({"type":"image"}))?;
+                } else {
+                    self.view.send(json!({"type":"tip","text":"没有更多记录"}));
+                }
+            }
             "closePins" => {
                 if self.handoff.is_some() {
                     self.hide();
                 }
                 self.pins.clear();
+                self.last_closed = None;
             }
             "clear" => {
                 self.history.clear();
+                self.last_closed = None;
+                self.last_area = None;
                 self.tray.history(&self.history)?;
             }
             "capture" | "quickCopy" | "full" | "ocr" | "scroll" | "record" => {
@@ -718,14 +871,21 @@ impl App {
                     if cmd == "openPin" {
                         self.pin(target, uri, None, false)?;
                     } else {
-                        self.editor(json!({"type":"image","src":uri}));
+                        self.editor(uri, json!({"type":"image"}))?;
                     }
                 }
             }
-            "paste" => {
-                self.editor(json!({"type":"image","src":media::encode(&media::clipboard()?)?}))
+            "paste" => self.editor(Arc::new(media::clipboard()?), json!({"type":"image"}))?,
+            "clipPin" => self.paste_pin(target)?,
+            "cardError" => anyhow::bail!("便签内容太长，请分段复制"),
+            "card" if id == Some(self.view.win.id()) && self.mode == "idle" => {
+                self.pin(
+                    target,
+                    Arc::new(media::decode(v["src"].as_str().context("便签生成失败")?)?),
+                    None,
+                    false,
+                )?;
             }
-            "clipPin" => self.pin(target, media::encode(&media::clipboard()?)?, None, false)?,
             "session" => {
                 self.begin_session(v["kind"].as_str().unwrap_or("scroll").to_string(), &v)?
             }
@@ -734,24 +894,43 @@ impl App {
                 arboard::Clipboard::new()?.set_text(v["text"].as_str().unwrap_or(""))?;
                 self.hide();
             }
-            "pin" | "pickText" | "copy" | "save" => {
+            "pin" | "pickText" | "copy" | "save" | "quickSave" => {
+                if self.mode != "editor" || v["frame"].as_u64() != Some(self.view.frame) {
+                    return Ok(());
+                }
+                let area: Area = serde_json::from_value(v["area"].clone())?;
+                let at = if v["file"] == true { None } else { Some(area) };
+                let src = if let Some(s) = v["src"].as_str() {
+                    Arc::new(media::decode(s)?)
+                } else {
+                    media::crop(self.original.as_ref().context("原图已释放")?, area)?
+                };
                 if cmd == "pin" || cmd == "pickText" {
-                    let at = serde_json::from_value(v["area"].clone()).ok();
-                    self.pin(target, src().to_string(), at, cmd == "pickText")?;
+                    self.pin(target, src.clone(), at, cmd == "pickText")?;
                 } else if cmd == "copy" {
-                    media::copy(&media::decode(src())?)?;
-                } else if !media::save(&self.view.win, &media::decode(src())?)? {
+                    media::copy(&src)?;
+                } else if !(if cmd == "quickSave" {
+                    media::quick_save(&mut self.quick_dir, &src)?
+                } else {
+                    media::save(&self.view.win, &src)?
+                }) {
                     self.view.send(json!({"type":"abort"}));
                     return Ok(());
                 }
                 if self.handoff.is_none() {
                     self.hide();
                 }
-                self.history.retain(|s| s != src());
-                self.history.insert(0, src().to_string());
+                if at.is_some() {
+                    self.last_area = at;
+                }
+                if cmd == "quickSave" {
+                    self.notice(target, "已保存到快速保存目录");
+                }
+                self.history.retain(|s| s != &src);
+                self.history.insert(0, src);
                 self.history.truncate(5);
                 while self.history.len() > 1
-                    && self.history.iter().map(String::len).sum::<usize>() > 75_000_000
+                    && self.history.iter().map(|s| s.len()).sum::<usize>() > 75_000_000
                 {
                     self.history.pop();
                 }
@@ -809,6 +988,11 @@ fn run() -> Result<()> {
         worker: ocr::worker(proxy.clone()),
         serial: 0,
         history: vec![],
+        original: None,
+        last_area: None,
+        last_closed: None,
+        quick_dir: None,
+        recent_index: None,
         timeout: 0,
         keys,
         pins: HashMap::new(),

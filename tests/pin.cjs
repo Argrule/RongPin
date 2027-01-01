@@ -23,13 +23,19 @@ const ctx = {
 }
 runInNewContext(readFileSync(__dirname + '/../ui/presentation.js', 'utf8'), ctx)
 runInNewContext(readFileSync(__dirname + '/../ui/pin.js', 'utf8'), ctx)
-const img = nodes.img
-img.naturalWidth = 480
-img.naturalHeight = 240
+const img = nodes.canvas
+img.width = img.height = 0
+img.getContext = () => ({ drawImage() {}, putImageData() {} })
+const image = { naturalWidth: 480, naturalHeight: 240 }
+ctx.Image = class {
+  constructor() {
+    return image
+  }
+}
 const pointer = (x, y) => ({ clientX: x, clientY: y, button: 0, buttons: 1, pointerId: 1 })
 const key = (key) => ctx.onkeydown({ key, ctrlKey: true, preventDefault() {} })
 async function test() {
-  img.decode = async () => {}
+  image.decode = async () => {}
   const decoding = ctx.window.receive({ src: 'fixture', selectAll: true, frame: 7 })
   assert.equal(img.hidden, true)
   assert.equal(frames.length, 0)
@@ -76,9 +82,23 @@ async function test() {
   assert.equal(sent.at(-1).cmd, 'copy')
   img.ondblclick(pointer(350, 39))
   assert.equal(sent.at(-1).cmd, 'close')
+  assert.equal(sent.at(-1).destroy, true)
+  img.ondblclick({ ...pointer(300, 100), shiftKey: true })
+  assert.equal(sent.at(-1).cmd, 'thumb')
+  img.onwheel({ deltaY: 1, ctrlKey: true, preventDefault() {} })
+  assert.equal(img.style.opacity, '0.95')
+  await ctx.window.receive({ reset: true, zoom: 100 })
+  assert.equal(img.style.opacity, '1')
+  nodes.nav.onclick({ target: { dataset: { do: 'crop' } } })
+  img.onpointerdown(pointer(260, 200))
+  img.onpointermove(pointer(60, 90))
+  img.onpointerup(pointer(60, 90))
+  assert.deepEqual(sent.at(-1), { cmd: 'crop', area: { x: 60, y: 50, w: 200, h: 110 } })
+  key('z')
+  assert.equal(sent.at(-1).cmd, 'undo')
   key('w')
   assert.deepEqual(sent.pop(), { cmd: 'close' })
-  img.decode = async () => {
+  image.decode = async () => {
     throw Error('bad image')
   }
   await ctx.window.receive({ src: 'bad', frame: 8 })

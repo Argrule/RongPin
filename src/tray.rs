@@ -10,6 +10,7 @@ pub const LABELS: [&str; crate::keys::ACTIONS.len()] = [
     "剪贴板贴图",
     "全屏截图",
     "截图并自动复制",
+    "隐藏／显示全部贴图",
 ];
 pub const DELAYS: [u64; 4] = [0, 3, 5, 10];
 pub struct Tray {
@@ -60,6 +61,14 @@ impl Tray {
             menu.append(&MenuItem::with_id(name, title, true, None))?;
         }
         menu.append(&recent)?;
+        for (id, title) in [
+            ("recover", "恢复最近关闭的贴图"),
+            ("unlock", "取消所有鼠标穿透"),
+            ("rescue", "找回屏幕外的贴图"),
+            ("saveFolder", "快速保存目录…"),
+        ] {
+            menu.append(&MenuItem::with_id(id, title, true, None))?;
+        }
         menu.append(&MenuItem::with_id("closePins", "关闭所有贴图", true, None))?;
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&shortcuts)?;
@@ -119,7 +128,7 @@ impl Tray {
             }
         }
     }
-    pub fn history(&self, history: &[String]) -> Result<()> {
+    pub fn history(&self, history: &[crate::media::Photo]) -> Result<()> {
         while !self.recent.items().is_empty() {
             self.recent.remove_at(0);
         }

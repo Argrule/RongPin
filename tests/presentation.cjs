@@ -84,11 +84,15 @@ for (const trigger of [
   trigger()
   trigger()
   assert.deepEqual(sent.splice(0), [
-    { cmd: 'pin', src: 'data:image/png;base64,fixture', area: { x: 0, y: 0, w: 500, h: 300 } },
+    { cmd: 'pin', frame: null, file: false, area: { x: 0, y: 0, w: 500, h: 300 } },
   ])
 }
 start()
-runInNewContext('writing={}', ctx)
+runInNewContext('marks=[{}];paint=()=>{};', ctx)
+press('t', true)
+assert.equal(sent.pop().src, 'data:image/png;base64,fixture')
+start()
+runInNewContext('marks=[];writing={}', ctx)
 press('t', true)
 receive({ type: 'pinSelection' })
 assert.equal(sent.length, 0)
@@ -100,7 +104,63 @@ for (const [mode, cmd] of [
   press('a', true)
   assert.equal(sent.shift().cmd, cmd)
 }
+start()
+runInNewContext('lastArea={x:10,y:10,w:100,h:50};positionTools=()=>{}', ctx)
+press('r')
+press('arrowleft', true)
+assert.equal(runInNewContext('box.x', ctx), 9)
+assert.equal(runInNewContext('box.w', ctx), 101)
+ctx.onkeydown({ key: 'ArrowLeft', ctrlKey: true, shiftKey: true, preventDefault() {} })
+assert.equal(runInNewContext('box.w', ctx), 100)
+press(',')
+assert.deepEqual(sent.pop(), { cmd: 'history', older: true })
+ctx.onkeydown({ key: 's', ctrlKey: true, shiftKey: true, preventDefault() {} })
+assert.equal(sent.pop().cmd, 'quickSave')
 receive({ type: 'bind', frame: 5, i: 4, label: '截图并自动复制', key: 'Ctrl+F1' })
 ctx.onkeydown({ key: 'F5', code: 'F5', preventDefault() {} })
 assert.deepEqual(sent, [{ cmd: 'key', i: 4, key: 'F5' }])
 console.log('Pin shortcuts, text editing, quick copy, OCR and shortcut remapping passed')
+
+// WebView2 can release its read-only buffer as soon as the canvas owns the pixels.
+const steps = []
+const rgba = new Uint8ClampedArray([42, 100, 221, 255]).buffer
+const pixels = {
+  window: {
+    chrome: {
+      webview: {
+        addEventListener(name, callback) {
+          assert.equal(name, 'sharedbufferreceived')
+          pixels.dispatch = callback
+        },
+        releaseBuffer(buf) {
+          assert.equal(buf, rgba)
+          steps.push('release')
+        },
+      },
+    },
+  },
+  ImageData: class {
+    constructor(data, w, h) {
+      assert.equal(data.buffer, rgba)
+      assert.equal(w * h, 1)
+    }
+  },
+}
+const canvas = {
+  getContext: () => ({
+    putImageData() {
+      steps.push('draw')
+    },
+  }),
+}
+runInNewContext(readFileSync(__dirname + '/../ui/presentation.js', 'utf8'), pixels)
+const event = { getBuffer: () => rgba, additionalData: { pixels: [1, 1] } }
+pixels.window.receive = (v) => pixels.window.prepareImage(canvas, v)
+pixels.dispatch(event)
+assert.deepEqual(steps, ['draw', 'release'])
+pixels.window.receive = () => {
+  throw Error('closed')
+}
+assert.throws(() => pixels.dispatch(event), /closed/)
+assert.deepEqual(steps, ['draw', 'release', 'release'])
+console.log('Shared pixel transfer and cleanup passed')

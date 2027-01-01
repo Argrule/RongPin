@@ -1,4 +1,4 @@
-use crate::{media, Msg, Proxy};
+use crate::{Msg, Proxy};
 use anyhow::{Context, Result};
 use rongpin_ocr::{runtime_relative, Engine};
 use std::{
@@ -14,7 +14,8 @@ use tao::window::WindowId;
 pub struct Job {
     pub id: WindowId,
     pub serial: u64,
-    pub image: Weak<String>,
+    pub image: Weak<image::RgbaImage>,
+    pub lifetime: Weak<()>,
 }
 
 /// Single inference worker. Release model sessions after the pins stop arriving.
@@ -32,6 +33,10 @@ pub fn worker(proxy: Proxy) -> Sender<Job> {
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             };
+            // History may retain the pixels even after the pin has been closed or replaced.
+            if job.lifetime.upgrade().is_none() {
+                continue;
+            }
             let Some(src) = job.image.upgrade() else {
                 continue;
             };
@@ -44,8 +49,7 @@ pub fn worker(proxy: Proxy) -> Sender<Job> {
                         .join(runtime_relative());
                     engine = Some(Engine::load(&lib)?);
                 }
-                let img = media::decode(&src)?;
-                engine.as_mut().unwrap().recognize(&img)
+                engine.as_mut().unwrap().recognize(&src)
             }))
             .unwrap_or_else(|_| Err(anyhow::anyhow!("ONNX Runtime 加载失败，请检查运行库版本")));
             let _ = proxy.send_event(Msg::Recognized(job.id, job.serial, result));
