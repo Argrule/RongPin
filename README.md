@@ -24,7 +24,7 @@
 
 </div>
 
-**RongPin** 是一款使用原生 **Rust** 编写的桌面截图、贴图与离线取字工具，轻量常驻系统托盘。把参考画面钉在屏幕旁对照时，无需打开额外的识别窗口，就能像选中网页文字一样直接在贴图上拖选目标内容，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 即刻复制。
+**RongPin** 是一款使用原生 **Rust** 编写的桌面截图、贴图与离线取字工具，常驻系统托盘或 macOS 菜单栏。把参考画面钉在屏幕旁对照时，无需打开额外的识别窗口，就能像选中网页文字一样直接在贴图上拖选目标内容，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 即刻复制。
 
 程序内置 **PaddleOCR（PP-OCRv4）** 检测与识别模型及 **ONNX Runtime** 推理引擎，截图、贴图与文字识别**全程在本机离线运行**，无需联网，也无需另装 Python、Windows OCR 或 WebView2。
 
@@ -44,13 +44,15 @@
 | :--- | :--- | :--- |
 | **Windows x64（安装版）** | `RongPin-*-windows-x64-setup.exe` | 退出旧版后运行安装程序，默认安装至当前用户目录，从开始菜单启动 |
 | **Windows x64（便携版）** | `RongPin-*-windows-x64.zip` | 完整解压并保留同级 `runtime` 目录，双击 `RongPin.exe` 即可运行 |
-| **macOS 13+**（Intel & Apple Silicon） | `RongPin-*-macos-universal.dmg` | 打开磁盘映像并将 `RongPin` 拖入「应用程序」，首次启动按提示授予屏幕录制权限 |
+| **macOS 13+ · Apple Silicon**（M 系列） | `RongPin-*-macos-arm64.dmg` | 打开磁盘映像，将 RongPin 拖入「应用程序」，首次截图时按提示授予屏幕录制权限 |
+| **macOS 13+ · Intel** | `RongPin-*-macos-x64.dmg` | 安装和授权步骤同上 |
 | **Ubuntu 24.04 x64** | `RongPin-*-linux-amd64.deb` | 执行 `sudo apt install ./RongPin-*-linux-amd64.deb`，从应用菜单或终端 `rongpin` 启动 |
 
 > [!IMPORTANT]
 > **平台支持说明**
 > - 目前仅完整验证并保证 **Windows x64** 上的全部功能与交互体验；macOS 与 Linux 版本尚处于持续完善阶段。
-> - **macOS**：当前采用临时签名（未经 Apple 开发者签名与公证），首次打开如遇系统限制，请在系统设置「隐私与安全性」中允许运行。
+> - 在 ** → 关于本机** 查看 Mac 型号。芯片为 Apple M 系列时下载 `arm64`，处理器为 Intel 时下载 `x64`。v0.4.1 的 `universal` 包兼容两种芯片，菜单与退出方式见下文。
+> - macOS 应用采用临时签名，未经 Apple 开发者签名与公证，首次启动可能受系统限制。
 > - **Linux**：安装 `.deb` 时可能需联网补齐 GTK 3、AppIndicator 与中文字体等系统依赖，建议在支持系统托盘的 **X11** 桌面环境下使用。
 
 ---
@@ -59,7 +61,11 @@
 
 ![RongPin 托盘交互与三步上手工作流](assets/workflow.svg)
 
-启动后程序常驻任务栏通知区域（系统托盘）：**左键**开始区域截图，**中键**贴出剪贴板内容，**右键**打开菜单、历史记录与热键设置。
+**Windows** 用户可按上图操作，左键单击托盘图标截图，中键贴出剪贴板内容，右键打开菜单。Linux 通过桌面的托盘菜单操作。
+
+**macOS** 启动后不弹出主窗口。单击屏幕顶部菜单栏右侧的 **RongPin**，可以截图、贴图、设置快捷键或选择 **退出 RongPin**。菜单栏空间不足时，点击 Dock 里的 RongPin，再从屏幕左上角的 **RongPin** 菜单操作，或按 **⌘Q** 退出。
+
+旧版 v0.4.1 隐藏了 Dock 图标。可右键单击菜单栏图标退出。如果图标不可见，请在「活动监视器」中搜索 RongPin，选中进程并选择「停止 → 退出」。
 
 ### 常见场景速查
 
@@ -199,9 +205,9 @@ cargo build --locked --release
 <details>
 <summary><strong>GitHub Actions 自动构建与版本发布流程</strong></summary>
 
-- 向 `main` 推送代码或提交拉取请求时，GitHub Actions 会构建四个安装包。如果只改动 Markdown、`docs/` 下的文件或 README 的三张插图，则跳过构建。推送 `v*` 标签和手动运行不受此限制。上传前，工作流会运行 `--check-ocr` 测试中英文识别。macOS 在 Intel 运行器上测试，并检查程序和运行库是否包含 Apple Silicon 架构。
+- 向 `main` 推送代码或提交拉取请求时，GitHub Actions 会构建五个安装包。如果只改动 Markdown、`docs/` 下的文件或 README 的三张插图，则跳过构建。推送 `v*` 标签和手动运行不受此限制。上传前，工作流会运行 `--check-ocr` 测试中英文识别。两个 macOS 版本分别在对应芯片的运行器上编译，并从挂载的 DMG 检查程序和运行库架构、Dock 显示策略、菜单栏与退出命令。
 - 登录 GitHub 后，可在 [Desktop builds](https://github.com/Argrule/RongPin/actions/workflows/windows.yml) 的 **Artifacts** 中下载测试包。**测试包保留 7 天**，已发布的正式版不受影响。
-- **发布正式版本**：更新 `Cargo.toml` 和 `Cargo.lock` 中的版本号并合入 `main` 后，在 **Desktop builds → Run workflow** 中选择 `main` 并勾选发布选项，或推送对应的 `vX.Y.Z` 标签。三平台检查全部通过后，工作流会将四个安装包和 `SHA256SUMS.txt` 发布到 [Releases](https://github.com/Argrule/RongPin/releases)（保留已发布版本）。
+- **发布正式版本**：更新 `Cargo.toml` 和 `Cargo.lock` 中的版本号并合入 `main` 后，在 **Desktop builds → Run workflow** 中选择 `main` 并勾选发布选项，或推送对应的 `vX.Y.Z` 标签。两种发布方式都会优先复用 `main` 上同一提交、同一次成功构建的五个文件。遇到正在进行的构建会先等待，超时会停止发布。如果没有完整有效的产物，工作流会重新构建并测试。发布前会校验下载文件，并随安装包上传 `SHA256SUMS.txt` 到 [Releases](https://github.com/Argrule/RongPin/releases)。
 
 </details>
 

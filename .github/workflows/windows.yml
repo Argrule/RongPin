@@ -1,8 +1,13 @@
 name: Desktop builds
+run-name: >-
+  ${{ (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish))
+      && format('Publish {0}', github.ref_name)
+      || (github.event_name == 'workflow_dispatch' && 'Manual desktop build')
+      || github.event.pull_request.title || github.event.head_commit.message || 'Desktop builds' }}
 
 on:
   push:
-    branches: [main, test/macos-menu]
+    branches: [main]
     tags: ['v*']
     paths-ignore: &documentation
       - '**/*.md'
@@ -24,11 +29,41 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.ref }}-${{ github.event_name }}
+  group: >-
+    ${{ (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish))
+        && format('desktop-release-{0}', github.sha)
+        || format('desktop-{0}-{1}', github.ref, github.event_name) }}
   cancel-in-progress: ${{ github.ref_type == 'branch' && github.event_name != 'workflow_dispatch' }}
 
 jobs:
+  plan:
+    name: Check release inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      publish: ${{ steps.lookup.outcome == 'success' }}
+      run_id: ${{ steps.lookup.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test artifact selection
+        run: python3 -m unittest discover -s tests -p 'test_release_packages.py'
+      - name: Find or wait for the tested main build
+        id: lookup
+        if: >-
+          (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_packages.py
+
   package:
+    needs: plan
+    if: needs.plan.outputs.run_id == ''
     name: Windows x64 installer and portable ZIP
     runs-on: windows-2022
     timeout-minutes: 30
@@ -72,6 +107,8 @@ jobs:
           if-no-files-found: error
 
   linux:
+    needs: plan
+    if: needs.plan.outputs.run_id == ''
     name: Ubuntu x64 DEB
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -101,6 +138,8 @@ jobs:
           if-no-files-found: error
 
   macos:
+    needs: plan
+    if: needs.plan.outputs.run_id == ''
     name: macOS ${{ matrix.chip }} DMG
     strategy:
       fail-fast: false
@@ -133,14 +172,17 @@ jobs:
 
   release:
     name: Publish desktop release
-    needs: [package, linux, macos]
+    needs: [plan, package, linux, macos]
+    # Reuse intentionally skips all build jobs. A fresh build needs all of them.
     if: >-
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish)
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' &&
+      (needs.plan.outputs.run_id != '' ||
+        (needs.package.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -148,6 +190,8 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.run_id || github.run_id }}
           pattern: RongPin-*
           path: dist
           merge-multiple: true

@@ -22,14 +22,9 @@ if gh release view "$tag" --json url; then
   exit 0
 fi
 
+package_list=$(python3 scripts/release_packages.py --list)
+mapfile -t files <<< "$package_list"
 cd dist
-files=(
-  "RongPin-$version-windows-x64-setup.exe"
-  "RongPin-$version-windows-x64.zip"
-  "RongPin-$version-macos-arm64.dmg"
-  "RongPin-$version-macos-x64.dmg"
-  "RongPin-$version-linux-amd64.deb"
-)
 for file in "${files[@]}"; do
   [[ -s $file ]] || { echo "Missing or empty package: $file" >&2; exit 1; }
 done
