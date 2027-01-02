@@ -20,9 +20,18 @@ const DEFAULTS: [&str; ACTIONS.len()] = [
     "Ctrl+F1",
     "Shift+F3",
 ];
-// The Mac defaults avoid brightness / Mission Control and Apple's ⇧⌘3/4/5.
+// Keep the same function keys as Windows. Command replaces Ctrl on Mac.
 #[cfg(any(target_os = "macos", test))]
 const MAC_DEFAULTS: [&str; ACTIONS.len()] = [
+    "F1",
+    "Alt+Super+O",
+    "F3",
+    "Alt+Super+F",
+    "Super+F1",
+    "Shift+F3",
+];
+#[cfg(any(target_os = "macos", test))]
+const MAC_V042: [&str; ACTIONS.len()] = [
     "Ctrl+Super+4",
     "Ctrl+Super+O",
     "Ctrl+Super+V",
@@ -52,14 +61,17 @@ fn load_labels(data: &[u8]) -> Labels {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn mac_labels(saved: &[u8], legacy: &[u8]) -> Labels {
-    // A new-format file can explicitly select F1/F3 again. Only migrate legacy defaults.
+fn mac_labels(saved: &[u8], v042: &[u8], legacy: &[u8]) -> Labels {
+    // Version the saved bindings so a manually restored v0.4.2 key stays put.
     if let Ok(labels) = serde_json::from_slice::<Labels>(saved) {
         return labels;
     }
-    let mut labels = load_labels(legacy);
+    let (mut labels, previous) = match serde_json::from_slice::<Labels>(v042) {
+        Ok(labels) => (labels, MAC_V042),
+        Err(_) => (load_labels(legacy), DEFAULTS),
+    };
     for (i, next) in MAC_DEFAULTS.iter().enumerate() {
-        if labels[i] == DEFAULTS[i] {
+        if labels[i] == previous[i] && labels[i] != *next {
             let key = next.parse::<HotKey>().expect("valid macOS default");
             if !labels.iter().any(|s| s.parse::<HotKey>().ok() == Some(key)) {
                 labels[i] = next.to_string();
@@ -97,8 +109,12 @@ impl Keys {
         let labels = load_labels(&saved);
         #[cfg(target_os = "macos")]
         let (path, labels) = {
-            let mac = dir.join("keys-macos.json");
-            let labels = mac_labels(&fs::read(&mac).unwrap_or_default(), &saved);
+            let mac = dir.join("keys-macos-v2.json");
+            let labels = mac_labels(
+                &fs::read(&mac).unwrap_or_default(),
+                &fs::read(dir.join("keys-macos.json")).unwrap_or_default(),
+                &saved,
+            );
             (mac, labels)
         };
         let manager = GlobalHotKeyManager::new()?;
@@ -218,44 +234,38 @@ mod tests {
 
     #[test]
     fn mac_shortcuts_are_distinct_and_leave_system_capture_keys_free() {
-        let labels = mac_labels(b"", b"");
+        let labels = mac_labels(b"", b"", b"");
         assert_eq!(labels, MAC_DEFAULTS);
         let mut ids = std::collections::HashSet::new();
         for label in &labels {
             assert!(ids.insert(label.parse::<HotKey>().unwrap().id()));
         }
-        for label in [
-            "F1",
-            "F3",
-            "Shift+Super+3",
-            "Shift+Super+4",
-            "Shift+Super+5",
-            "Super+Q",
-        ] {
+        for label in ["Shift+Super+3", "Shift+Super+4", "Shift+Super+5", "Super+Q"] {
             assert!(!ids.contains(&label.parse::<HotKey>().unwrap().id()));
         }
         assert_eq!(
             labels.map(|s| mac_label(&s)),
-            ["⌃⌘4", "⌃⌘O", "⌃⌘V", "⌃⌘3", "⌃⌘5", "⌃⌘H"]
+            ["F1", "⌥⌘O", "F3", "⌥⌘F", "⌘F1", "⇧F3"]
         );
     }
 
     #[test]
     fn mac_migration_preserves_user_keys_and_avoids_collisions() {
         let old = br#"["F1","Ctrl+Alt+O","F3","Ctrl+Alt+F","Ctrl+F1","Shift+F3"]"#;
-        assert_eq!(mac_labels(b"", old), MAC_DEFAULTS);
-        // Explicitly selecting the old defaults must survive restarts.
-        assert_eq!(mac_labels(old, b""), DEFAULTS);
-        let custom = br#"["F1","Super+Ctrl+4","F8","Ctrl+Alt+F","Ctrl+F1"]"#;
+        assert_eq!(mac_labels(b"", b"", old), MAC_DEFAULTS);
+        let previous = serde_json::to_vec(&MAC_V042).unwrap();
+        assert_eq!(mac_labels(b"", &previous, old), MAC_DEFAULTS);
+        assert_eq!(mac_labels(&previous, b"", b""), MAC_V042);
+        let custom = br#"["Ctrl+Super+4","F1","F8","Ctrl+Super+3","Ctrl+Super+5","Ctrl+Super+H"]"#;
         assert_eq!(
-            mac_labels(b"", custom),
+            mac_labels(b"", custom, old),
             [
+                "Ctrl+Super+4",
                 "F1",
-                "Super+Ctrl+4",
                 "F8",
-                "Ctrl+Super+3",
-                "Ctrl+Super+5",
-                "Ctrl+Super+H"
+                "Alt+Super+F",
+                "Super+F1",
+                "Shift+F3"
             ]
         );
         assert_eq!(mac_label("Alt+Shift+Super+S"), "⌥⇧⌘S");

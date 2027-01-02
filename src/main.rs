@@ -525,6 +525,14 @@ impl App {
             }
             return Ok(());
         }
+        #[cfg(target_os = "macos")]
+        if cmd == "quit" && checking_macos_ui() {
+            ensure!(
+                self.mode == "bind" && self.binding == 2,
+                "Dock binding did not open"
+            );
+            ui_trace("Dock shortcut editor opened");
+        }
         if matches!(self.mode, "notice" | "bind") {
             self.hide()
         }
@@ -834,8 +842,13 @@ fn new_app(target: &Target, proxy: Proxy) -> Result<App> {
 }
 
 #[cfg(target_os = "macos")]
+fn checking_macos_ui() -> bool {
+    std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-macos-ui"))
+}
+
+#[cfg(target_os = "macos")]
 fn ui_trace(text: &str) {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-macos-ui")) {
+    if checking_macos_ui() {
         eprintln!("::notice::Mac UI: {text}");
     }
 }
@@ -856,8 +869,7 @@ fn run() -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut state = None;
     #[cfg(target_os = "macos")]
-    let mut check_ui =
-        std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-macos-ui"));
+    let mut check_ui = checking_macos_ui();
     ev.run(move |event, target, flow| {
         // AppKit must finish launching before we install the status item.
         #[cfg(target_os = "macos")]
@@ -882,7 +894,7 @@ fn run() -> Result<()> {
         #[cfg(target_os = "macos")]
         if check_ui && matches!(event, Event::MainEventsCleared) {
             check_ui = false;
-            ui_trace("Checking status item and application menu");
+            ui_trace("Checking Dock, status item and application menu");
             if app.keys.has_conflict() {
                 eprintln!(
                     "::error::Mac hotkey registration failed: {:?}",
@@ -902,6 +914,12 @@ fn run() -> Result<()> {
             ui_trace("Quit command sent");
         }
         if let Err(e) = app.event(event, target, flow) {
+            #[cfg(target_os = "macos")]
+            if checking_macos_ui() {
+                eprintln!("::error::{e:#}");
+                *flow = ControlFlow::ExitWithCode(1);
+                return;
+            }
             if let Some(ed) = app.editor.as_mut() {
                 ed.tip = format!("{e:#}");
                 app.view.win.request_redraw()

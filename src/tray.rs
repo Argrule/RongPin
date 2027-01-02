@@ -4,6 +4,9 @@ use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
     MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
+#[cfg(target_os = "macos")]
+mod dock;
+
 pub const LABELS: [&str; crate::keys::ACTIONS.len()] = [
     "区域截图",
     "取字贴图",
@@ -26,6 +29,15 @@ pub struct Tray {
 impl Tray {
     pub fn new(proxy: &Proxy, keys: &Keys) -> Result<Self> {
         let menu = Menu::new();
+        #[cfg(target_os = "macos")]
+        let dock_menu = Menu::new();
+        // Share command IDs and mutable menu items across both native menus.
+        let append = |item: &dyn tray_icon::menu::IsMenuItem| -> Result<()> {
+            menu.append(item)?;
+            #[cfg(target_os = "macos")]
+            dock_menu.append(item)?;
+            Ok(())
+        };
         let shortcuts = Submenu::new("修改快捷键", true);
         let delays = Submenu::new("截图延时", true);
         let recent = Submenu::new("最近截图", false);
@@ -33,7 +45,7 @@ impl Tray {
         let mut items = vec![];
         for (i, name) in crate::keys::ACTIONS.iter().enumerate() {
             let item = MenuItem::with_id(*name, LABELS[i], true, None);
-            menu.append(&item)?;
+            append(&item)?;
             actions.push(item);
             let key = MenuItem::with_id(format!("bind{i}"), LABELS[i], true, None);
             shortcuts.append(&key)?;
@@ -52,35 +64,35 @@ impl Tray {
         }
         for (name, title) in [("scroll", "滚动长截图"), ("record", "区域录制 · MP4 / GIF")]
         {
-            menu.append(&MenuItem::with_id(name, title, true, None))?;
+            append(&MenuItem::with_id(name, title, true, None))?;
         }
-        menu.append(&PredefinedMenuItem::separator())?;
+        append(&PredefinedMenuItem::separator())?;
         for (name, title) in [
             ("open", "打开图片编辑…"),
             ("openPin", "打开图片贴图…"),
             ("paste", "编辑剪贴板图片"),
         ] {
-            menu.append(&MenuItem::with_id(name, title, true, None))?;
+            append(&MenuItem::with_id(name, title, true, None))?;
         }
-        menu.append(&recent)?;
+        append(&recent)?;
         for (id, title) in [
             ("recover", "恢复最近关闭的贴图"),
             ("unlock", "取消所有鼠标穿透"),
             ("rescue", "找回屏幕外的贴图"),
             ("saveFolder", "快速保存目录…"),
         ] {
-            menu.append(&MenuItem::with_id(id, title, true, None))?;
+            append(&MenuItem::with_id(id, title, true, None))?;
         }
-        menu.append(&MenuItem::with_id("closePins", "关闭所有贴图", true, None))?;
-        menu.append(&PredefinedMenuItem::separator())?;
-        menu.append(&shortcuts)?;
-        menu.append(&delays)?;
+        append(&MenuItem::with_id("closePins", "关闭所有贴图", true, None))?;
+        append(&PredefinedMenuItem::separator())?;
+        append(&shortcuts)?;
+        append(&delays)?;
         let quit = MenuItem::with_id("quit", "退出 RongPin", true, None);
         #[cfg(target_os = "macos")]
         let app_menu = {
             use tray_icon::menu::accelerator::{Accelerator, Code, CMD_OR_CTRL};
-            // The application menu remains accessible from the Dock even if
-            // macOS hides the status item on a crowded menu bar.
+            // AppKit adds its own Quit command to the Dock.
+            dock::install(dock_menu)?;
             let bar = Menu::new();
             let app = Submenu::new("RongPin", true);
             for item in &actions {
@@ -108,7 +120,6 @@ impl Tray {
             } = e
             {
                 let cmd = match button {
-                    #[cfg(not(target_os = "macos"))]
                     MouseButton::Left => "capture",
                     MouseButton::Middle => "clipPin",
                     _ => return,
@@ -120,14 +131,7 @@ impl Tray {
         let (w, h) = img.dimensions();
         let builder = TrayIconBuilder::new()
             .with_icon(tray_icon::Icon::from_rgba(img.into_raw(), w, h)?)
-            .with_menu(Box::new(menu));
-        #[cfg(target_os = "macos")]
-        let builder = builder
-            .with_title("RongPin")
-            .with_tooltip("RongPin · 点击打开截图、贴图和退出菜单")
-            .with_menu_on_left_click(true);
-        #[cfg(not(target_os = "macos"))]
-        let builder = builder
+            .with_menu(Box::new(menu))
             .with_tooltip("RongPin · 左键截图，中键贴图，右键设置")
             .with_menu_on_left_click(false);
         let tray = Self {
@@ -175,6 +179,7 @@ impl Tray {
             menu.itemAtIndex(index).unwrap().keyEquivalent().to_string() == "q",
             "Missing quit shortcut"
         );
+        dock::check_and_open_binding(&app, &status_menu)?;
         menu.performActionForItemAtIndex(index);
         Ok(())
     }
