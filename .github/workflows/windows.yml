@@ -7,7 +7,7 @@ run-name: >-
 
 on:
   push:
-    branches: [main]
+    branches: [main, test/macos-menu]
     tags: ['v*']
     paths-ignore: &documentation
       - '**/*.md'
@@ -63,7 +63,7 @@ jobs:
 
   package:
     needs: plan
-    if: needs.plan.outputs.run_id == ''
+    if: needs.plan.outputs.run_id == '' && github.ref != 'refs/heads/test/macos-menu'
     name: Windows x64 installer and portable ZIP
     runs-on: windows-2022
     timeout-minutes: 30
@@ -108,7 +108,7 @@ jobs:
 
   linux:
     needs: plan
-    if: needs.plan.outputs.run_id == ''
+    if: needs.plan.outputs.run_id == '' && github.ref != 'refs/heads/test/macos-menu'
     name: Ubuntu x64 DEB
     runs-on: ubuntu-24.04
     timeout-minutes: 25
