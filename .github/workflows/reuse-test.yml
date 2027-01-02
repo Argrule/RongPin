@@ -1,0 +1,74 @@
+name: Verify artifact reuse on the isolated test branch
+on:
+  push:
+    branches: [test/macos-menu]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    outputs:
+      run_id: ${{ steps.lookup.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from scripts.release_packages import find_build, pages
+          repo = os.environ['GITHUB_REPOSITORY']
+          current = int(os.environ['GITHUB_RUN_ID'])
+          # The public main still has the old four-file build. It must not qualify.
+          assert find_build(repo, '9b7adfd86adafa62f708e39269b07dc8f512f28c', current, '0.4.1') is None
+          print('::notice::Rejected old four-file build')
+          # Substitute only the test branch for main in the fixture, without any write access.
+          def fixture(url, key):
+              rows = pages(url.replace('branch=main&','branch=test%2Fmacos-menu&'), key)
+              if key == 'workflow_runs':
+                  assert len(rows) == 1 and rows[0]['id'] == 53275618827
+                  assert rows[0]['head_branch'] == 'test/macos-menu'
+                  if rows[0]['status'] != 'completed':
+                      print('::notice::Waiting for actual Mac test build',flush=True)
+                  rows[0]['head_branch'] = 'main'
+              return rows
+          run = find_build(repo, '0029243147b92b8ad129f401fe478a0d262a7942', current, '0.4.1', fixture)
+          assert run == 53275618827
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f'run_id={run}',file=output)
+          PY
+  build:
+    needs: plan
+    if: needs.plan.outputs.run_id == ''
+    runs-on: ubuntu-24.04
+    steps:
+      - run: exit 1
+  verify:
+    needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_id != '' && needs.build.result == 'skipped'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.run_id }}
+          pattern: RongPin-*
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Compare the five downloaded packages with Actions digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/53275618827/artifacts" --jq '.artifacts[] | (.digest | ltrimstr("sha256:"))+"  "+.name' > SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq 5
+          sha256sum -c SHA256SUMS.txt
+          echo "::notice::Skipped build and verified five package digests. Nothing was published."
