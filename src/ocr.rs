@@ -11,6 +11,30 @@ use std::{
 };
 use tao::window::WindowId;
 
+// Resolve against the installed executable, even when launched from a shortcut.
+fn load_engine() -> Result<Engine> {
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().context("程序路径不可用")?;
+    #[cfg(target_os = "macos")]
+    if dir.ends_with("Contents/MacOS") {
+        return Engine::load(&dir.join("../Frameworks/libonnxruntime.dylib"));
+    }
+    Engine::load(&dir.join(runtime_relative()))
+}
+
+/// Exercise both bundled models and the installed runtime without opening a window.
+pub fn check_installation() -> Result<()> {
+    let mut engine = load_engine()?;
+    let image = image::load_from_memory(include_bytes!("../tests/ocr.png"))?.into_rgba8();
+    let lines = engine.recognize(&image)?;
+    anyhow::ensure!(
+        lines.iter().any(|l| l.text == "Hello World 12345")
+            && lines.iter().any(|l| l.text.contains("屏幕截图与文字识别")),
+        "OCR 自检未能识别中英文样本"
+    );
+    Ok(())
+}
+
 pub struct Job {
     pub id: WindowId,
     pub serial: u64,
@@ -42,12 +66,7 @@ pub fn worker(proxy: Proxy) -> Sender<Job> {
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_> {
                 if engine.is_none() {
-                    let exe = std::env::current_exe()?;
-                    let lib = exe
-                        .parent()
-                        .context("程序路径不可用")?
-                        .join(runtime_relative());
-                    engine = Some(Engine::load(&lib)?);
+                    engine = Some(load_engine()?);
                 }
                 engine.as_mut().unwrap().recognize(&src)
             }))

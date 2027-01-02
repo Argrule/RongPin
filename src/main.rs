@@ -851,6 +851,13 @@ fn run() -> Result<()> {
     })
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-ocr")) {
+        if let Err(e) = ocr::check_installation() {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = run() {
         rfd::MessageDialog::new()
             .set_title("RongPin 启动失败")

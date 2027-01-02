@@ -12,11 +12,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
+  group: desktop-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   package:
+    name: Windows x64 installer and portable ZIP
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -40,59 +41,76 @@ jobs:
       - name: Package and verify the portable ZIP
         run: ./scripts/package-windows.ps1
 
+      - name: Build and test the Windows installer and portable app
+        shell: pwsh
+        run: ./scripts/test-windows-package.ps1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: target/RongPin-*-windows-x64-setup.exe
+          archive: false
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: target/RongPin-*-windows-x64.zip
           archive: false
           if-no-files-found: error
 
-  portability:
-    name: Compile on ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+  linux:
+    name: Ubuntu x64 DEB
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Install Linux desktop headers
-        if: runner.os == 'Linux'
+      - name: Install Linux dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev \
-            libdbus-1-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev libxrandr-dev
+            libdbus-1-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev \
+            libxrandr-dev dpkg-dev desktop-file-utils imagemagick
       - name: Install the project Rust toolchain
         run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal
       - name: Prepare and verify ONNX Runtime
-        run: python3 scripts/runtime.py
-      - name: Build and link the native desktop application
-        run: cargo build --locked --release --workspace
-      - name: Verify the native Mac build
-        if: runner.os == 'macOS'
-        run: |
-          lipo runtime/macos-x64/libonnxruntime.dylib -verify_arch x86_64
-          lipo target/release/RongPin -verify_arch x86_64
-      - name: Test the bundled OCR models
-        run: cargo test --locked --release -p rongpin-ocr
+        run: python3 scripts/runtime.py linux-x64
+      - name: Build and test with the bundled OCR models
+        run: cargo build --locked --release --workspace && cargo test --locked --release -p rongpin-ocr
+      - name: Build, install and test the DEB
+        run: bash scripts/package-linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: target/RongPin-*-linux-amd64.deb
+          archive: false
+          if-no-files-found: error
 
-  apple-silicon:
-    name: Cross-compile for Apple Silicon
+  macos:
+    name: macOS universal DMG
     runs-on: macos-15-intel
-    timeout-minutes: 25
+    timeout-minutes: 35
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Install the Apple Silicon toolchain
+      - name: Install both Mac targets
         run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --target aarch64-apple-darwin
-      - name: Prepare and verify the ARM64 runtime
+      - name: Prepare and verify both ONNX Runtime libraries
         run: |
+          python3 scripts/runtime.py macos-x64 --notices target/mac-notices
           python3 scripts/runtime.py macos-arm64
+          lipo runtime/macos-x64/libonnxruntime.dylib -verify_arch x86_64
           lipo runtime/macos-arm64/libonnxruntime.dylib -verify_arch arm64
-      - name: Build and link the Apple Silicon application
-        run: |
-          cargo build --locked --release --workspace --target aarch64-apple-darwin
-          lipo target/aarch64-apple-darwin/release/RongPin -verify_arch arm64
+      - name: Build and test on Intel
+        run: cargo build --locked --release --workspace && cargo test --locked --release -p rongpin-ocr
+      - name: Cross-compile for Apple Silicon
+        run: cargo build --locked --release --workspace --target aarch64-apple-darwin
+      - name: Assemble, sign, mount and test the universal DMG
+        run: bash scripts/package-macos.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: target/RongPin-*-macos-universal.dmg
+          archive: false
+          if-no-files-found: error

@@ -20,7 +20,7 @@ ARCHIVES = {
     "win-x64": ("win_amd64", "c0d534a43d1264d1273c2d4f00a5a588fa98d21117a3345b7104fa0bbcaadb9a"),
 }
 
-def prepare(target, output):
+def prepare(target, output, notices=None):
     tag, digest = ARCHIVES[target]
     version = "1.23.2" if target.startswith("macos") else "1.22.0"
     name = f"onnxruntime-{version}-cp312-cp312-{tag}.whl"
@@ -43,6 +43,10 @@ def prepare(target, output):
     dest = output / target
     dest.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(BytesIO(data)) as z:
+        if notices:
+            notices.mkdir(parents=True, exist_ok=True)
+            for notice in ("LICENSE", "ThirdPartyNotices.txt"):
+                (notices / ("onnxruntime-" + notice)).write_bytes(z.read("onnxruntime/" + notice))
         for source, basename in names.items():
             lib = dest / basename
             blob = z.read("onnxruntime/capi/" + source)
@@ -56,5 +60,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", nargs="?", default=f"{osname}-{arch}", choices=["linux-x64","linux-arm64","macos-arm64","macos-x64","win-x64"])
     parser.add_argument("--output", type=Path, default=ROOT / "runtime")
+    parser.add_argument("--notices", type=Path, help="Also extract the runtime's license and notices")
     args = parser.parse_args()
-    prepare(args.target, args.output)
+    prepare(args.target, args.output, args.notices)

@@ -21,11 +21,18 @@
 > [!IMPORTANT]
 > 目前仅保证 **Windows x64** 上的功能和使用体验。macOS 和 Linux 支持尚不完善，后续会持续改进。
 
-1. 登录 GitHub，打开 [Windows x64 自动构建](https://github.com/Argrule/RongPin/actions/workflows/windows.yml)，选择 `main` 分支最近一次成功的构建。
-2. 在页面底部的 **Artifacts** 中下载 `RongPin-版本号-windows-x64.zip`。仓库首页的 **Code → Download ZIP** 下载的是[源码](#源码构建)。
-3. 解压整个便携包，保留 `RongPin.exe` 旁的 `runtime` 文件夹。截图和贴图均使用原生窗口，无需安装 WebView2。
+登录 GitHub，打开 [三平台自动构建](https://github.com/Argrule/RongPin/actions/workflows/windows.yml)，选择 `main` 分支最近一次成功的构建，在页面底部的 **Artifacts** 中按系统下载。下表以 0.4.0 为例。仓库首页的 **Code → Download ZIP** 提供的是[源码](#源码构建)。
 
-双击 `RongPin.exe`，在任务栏通知区域找到橙色取景框图标。左键截图，中键贴出剪贴板内容，右键打开菜单和设置。
+| 系统 | 下载文件 | 安装与启动 |
+| --- | --- | --- |
+| Windows x64 | `RongPin-0.4.0-windows-x64-setup.exe` | 退出旧版后运行安装程序，安装到当前用户目录，从开始菜单启动 |
+| Windows x64 便携版 | `RongPin-0.4.0-windows-x64.zip` | 完整解压，保留 `runtime` 目录，双击 `RongPin.exe` |
+| macOS 13+，Intel 和 Apple Silicon | `RongPin-0.4.0-macos-universal.dmg` | 打开磁盘映像，将 RongPin 拖入“应用程序”，启动后按系统提示授予屏幕录制权限 |
+| Ubuntu 24.04 x64 | `RongPin-0.4.0-linux-amd64.deb` | 在下载目录运行 `sudo apt install ./RongPin-0.4.0-linux-amd64.deb`，从应用菜单或用 `rongpin` 启动 |
+
+各版本都内置文字检测和识别模型，并附带 ONNX Runtime，无需另装 Python、Windows OCR 或 WebView2。Linux 安装时可能需要联网补齐 GTK、AppIndicator 和中文字体等系统依赖，建议使用支持托盘的 X11 桌面。macOS 应用使用临时签名，未经过 Apple 开发者签名和公证，首次启动可能受到系统限制。
+
+Windows 启动后，在任务栏通知区域找到橙色取景框图标。左键截图，中键贴出剪贴板内容，右键打开菜单和设置。
 
 | 想做什么 | 怎么操作 |
 | --- | --- |
@@ -117,7 +124,7 @@ cargo build --locked --release
 
 构建时会把运行库复制到 `target/release/runtime/win-x64/`。如需便携包，在 PowerShell 7 中运行 `./scripts/package-windows.ps1`，压缩包会生成在 `target/` 下。
 
-GitHub Actions 在推送到 `main`、推送 `v*` 标签、向 `main` 提交拉取请求或手动触发时，在 Windows x64、macOS 和 Linux 上编译并链接应用，测试内置 OCR 模型。macOS 在 Intel 运行器上测试，并额外为 Apple Silicon 交叉编译。目前仅为 Windows x64 生成便携包。
+推送到 `main`、推送 `v*` 标签、向 `main` 提交拉取请求或手动触发工作流时，GitHub Actions 会生成上表中的安装包。上传前，工作流会从安装目录、解压目录或挂载的磁盘映像运行 `--check-ocr`，使用内置样图检查中英文识别。macOS 在 Intel 运行器上测试，并校验通用程序和运行库都包含 Apple Silicon 架构。
 
 <details>
 <summary>运行测试</summary>
