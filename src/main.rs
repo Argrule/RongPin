@@ -896,7 +896,13 @@ fn new_app(target: &Target, proxy: Proxy) -> Result<App> {
 
 #[cfg(target_os = "macos")]
 fn checking_macos_ui() -> bool {
-    std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-macos-ui"))
+    matches!(
+        std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str),
+        Some("--check-macos-ui" | "--check-macos-overlay")
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -947,6 +953,20 @@ fn run() -> Result<()> {
         #[cfg(target_os = "macos")]
         if check_ui && matches!(event, Event::MainEventsCleared) {
             check_ui = false;
+            // Keep AppKit's synchronous menu highlighting out of the overlay's
+            // display transaction. Packaging starts each check in its own process.
+            if std::env::args_os().nth(1).as_deref()
+                == Some(std::ffi::OsStr::new("--check-macos-overlay"))
+            {
+                *flow = match app.check_overlay() {
+                    Ok(()) => ControlFlow::Exit,
+                    Err(e) => {
+                        eprintln!("::error::{e:#}");
+                        ControlFlow::ExitWithCode(1)
+                    }
+                };
+                return;
+            }
             ui_trace("Checking Dock, status item and application menu");
             if app.keys.has_conflict() {
                 eprintln!(
@@ -959,7 +979,7 @@ fn run() -> Result<()> {
                 return;
             }
             ui_trace("All six global shortcuts registered");
-            if let Err(e) = app.check_overlay().and_then(|_| app.tray.check_macos_ui()) {
+            if let Err(e) = app.tray.check_macos_ui() {
                 eprintln!("::error::{e:#}");
                 *flow = ControlFlow::ExitWithCode(1);
                 return;
