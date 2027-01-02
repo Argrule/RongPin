@@ -561,6 +561,8 @@ impl App {
         }
         match cmd {
             "quit" => {
+                #[cfg(target_os = "macos")]
+                ui_trace("Quit event received");
                 if self.mode == "session" {
                     self.stop(true);
                 } else {
@@ -779,6 +781,8 @@ fn new_app(target: &Target, proxy: Proxy) -> Result<App> {
     let dir =
         PathBuf::from(std::env::var_os("HOME").context("HOME 未设置")?).join(".config/RongPin");
     fs::create_dir_all(&dir)?;
+    #[cfg(target_os = "macos")]
+    ui_trace("Registering shortcuts");
     let keys = keys::Keys::new(dir)?;
     let p = proxy.clone();
     GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
@@ -786,7 +790,11 @@ fn new_app(target: &Target, proxy: Proxy) -> Result<App> {
             let _ = p.send_event(Msg::Hotkey(e.id));
         }
     }));
+    #[cfg(target_os = "macos")]
+    ui_trace("Creating hidden capture window");
     let view = View::new(target, false)?;
+    #[cfg(target_os = "macos")]
+    ui_trace("Creating menus");
     let app = App {
         view,
 
@@ -825,6 +833,13 @@ fn new_app(target: &Target, proxy: Proxy) -> Result<App> {
     Ok(app)
 }
 
+#[cfg(target_os = "macos")]
+fn ui_trace(text: &str) {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-macos-ui")) {
+        eprintln!("::notice::Mac UI: {text}");
+    }
+}
+
 fn run() -> Result<()> {
     #[cfg(windows)]
     unsafe {
@@ -832,6 +847,8 @@ fn run() -> Result<()> {
             return Ok(());
         }
     }
+    #[cfg(target_os = "macos")]
+    ui_trace("Launching event loop");
     let ev = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = ev.create_proxy();
     #[cfg(not(target_os = "macos"))]
@@ -839,22 +856,17 @@ fn run() -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut state = None;
     #[cfg(target_os = "macos")]
-    let check_ui =
+    let mut check_ui =
         std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-macos-ui"));
     ev.run(move |event, target, flow| {
         // AppKit must finish launching before we install the status item.
         #[cfg(target_os = "macos")]
         if matches!(event, Event::NewEvents(tao::event::StartCause::Init)) {
-            match new_app(target, proxy.clone()).and_then(|app| {
-                if check_ui {
-                    app.tray.check_macos_ui()?;
-                }
-                Ok(app)
-            }) {
+            match new_app(target, proxy.clone()) {
                 Ok(app) => state = Some(app),
                 Err(e) => {
                     if check_ui {
-                        eprintln!("{e:#}");
+                        eprintln!("::error::{e:#}");
                     } else {
                         startup_error(e);
                     }
@@ -867,6 +879,17 @@ fn run() -> Result<()> {
         let Some(app) = state.as_mut() else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        if check_ui && matches!(event, Event::MainEventsCleared) {
+            check_ui = false;
+            ui_trace("Checking status item and application menu");
+            if let Err(e) = app.tray.check_macos_ui() {
+                eprintln!("::error::{e:#}");
+                *flow = ControlFlow::ExitWithCode(1);
+                return;
+            }
+            ui_trace("Quit command sent");
+        }
         if let Err(e) = app.event(event, target, flow) {
             if let Some(ed) = app.editor.as_mut() {
                 ed.tip = format!("{e:#}");

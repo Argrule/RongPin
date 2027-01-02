@@ -7,7 +7,7 @@ run-name: >-
 
 on:
   push:
-    branches: [main]
+    branches: [main, test/macos-menu]
     tags: ['v*']
     paths-ignore: &documentation
       - '**/*.md'
@@ -32,7 +32,7 @@ concurrency:
   group: >-
     ${{ (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish))
         && format('desktop-release-{0}', github.sha)
-        || format('desktop-{0}-{1}', github.ref, github.event_name) }}
+        || format('build-{0}-{1}', github.ref, github.event_name) }}
   cancel-in-progress: ${{ github.ref_type == 'branch' && github.event_name != 'workflow_dispatch' }}
 
 jobs:

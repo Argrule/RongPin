@@ -101,6 +101,19 @@ done
 (cd "$work" && "$mounted/Contents/MacOS/RongPin" --check-ocr)
 python3 - "$mounted/Contents/MacOS/RongPin" <<'PYTHON'
 import subprocess, sys
-subprocess.run([sys.argv[1], "--check-macos-ui"], check=True, timeout=40)
+with subprocess.Popen([sys.argv[1], "--check-macos-ui"]) as app:
+    try:
+        code = app.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        try:
+            trace = subprocess.run(["sample", str(app.pid), "1", "10"], timeout=12,
+                                   stdout=subprocess.PIPE, text=True).stdout
+            frames = trace.partition("Call graph:")[2].splitlines()[2:32]
+            print("::error::UI timeout: " + " | ".join(line.strip()[:105] for line in frames))
+        finally:
+            app.kill()
+        raise
+    if code:
+        sys.exit(f"Mac UI self-test exited with status {code}")
 PYTHON
 shasum -a 256 "$dmg"
