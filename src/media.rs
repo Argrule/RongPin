@@ -58,7 +58,7 @@ pub fn copy(img: &RgbaImage) -> Result<()> {
     {
         let mut png = Vec::new();
         write_png(&mut png, img)?;
-        crate::mac::copy_png(&png)
+        crate::mac::copy_png(&png)?;
     }
     #[cfg(not(target_os = "macos"))]
     Clipboard::new()?.set_image(ImageData {

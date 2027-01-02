@@ -162,12 +162,15 @@ jobs:
       - name: Build and test on ${{ matrix.chip }}
         run: |
           set -o pipefail
-          cargo build --locked --release --workspace --message-format short 2>&1 | tee "$RUNNER_TEMP/mac-build.log" || {
-            grep -E 'src/.*error' "$RUNNER_TEMP/mac-build.log" | head -8 | sed 's/^/::error::/'
-            exit 1
+          run_cargo() {
+            cargo "$@" 2>&1 | tee "$RUNNER_TEMP/mac-build.log" || {
+              grep -E 'src/.*error|panicked at|FAILED' "$RUNNER_TEMP/mac-build.log" | head -8 | cut -c 1-500 | sed 's/^/::error::/'
+              exit 1
+            }
           }
-          cargo test --locked --release -p rongpin-ocr
-          cargo test --locked --release --bin RongPin -- keys::tests editor::tests::annotation_history_shortcuts capture::macos::tests media::mac_png_roundtrip
+          run_cargo build --locked --release --workspace --message-format short
+          run_cargo test --locked --release -p rongpin-ocr
+          run_cargo test --locked --release --bin RongPin --message-format short -- keys::tests editor::tests::annotation_history_shortcuts capture::macos::tests media::mac_png_roundtrip
       - name: Sign, mount and test the native DMG, OCR and app menus
         run: bash scripts/package-macos.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
