@@ -17,8 +17,32 @@ pub struct Area {
     pub h: u32,
 }
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::Desktop;
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone, Copy)]
+pub struct Desktop {
+    pub bounds: Area,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Desktop {
+    pub fn current() -> Result<Self> {
+        Ok(Self {
+            bounds: desktop_bounds(),
+        })
+    }
+
+    pub fn grab(self, area: Area) -> Result<RgbaImage> {
+        grab(area)
+    }
+}
+
 #[cfg(windows)]
-pub fn desktop() -> Area {
+fn desktop_bounds() -> Area {
     unsafe {
         Area {
             x: GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -68,7 +92,7 @@ pub fn windows_on_screen() -> Vec<Area> {
 }
 
 #[cfg(windows)]
-pub fn grab(area: Area) -> Result<RgbaImage> {
+fn grab(area: Area) -> Result<RgbaImage> {
     let Area { x, y, w, h } = area;
     ensure!(
         w > 0 && h > 0 && w as u64 * h as u64 <= 100_000_000,
@@ -133,8 +157,8 @@ pub fn grab(area: Area) -> Result<RgbaImage> {
     Ok(img)
 }
 
-#[cfg(not(windows))]
-pub fn desktop() -> Area {
+#[cfg(target_os = "linux")]
+fn desktop_bounds() -> Area {
     let monitors = screenshots::Screen::all().unwrap_or_default();
     let (mut x, mut y, mut r, mut b) = (0, 0, 0, 0);
     for monitor in monitors {
@@ -156,8 +180,8 @@ pub fn windows_on_screen() -> Vec<Area> {
     Vec::new()
 }
 
-#[cfg(not(windows))]
-pub fn grab(area: Area) -> Result<RgbaImage> {
+#[cfg(target_os = "linux")]
+fn grab(area: Area) -> Result<RgbaImage> {
     ensure!(
         area.w > 0 && area.h > 0 && area.w as u64 * area.h as u64 <= 100_000_000,
         "无法读取桌面，请检查录屏权限"

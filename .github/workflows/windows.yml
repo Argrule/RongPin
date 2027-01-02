@@ -163,7 +163,7 @@ jobs:
         run: |
           cargo build --locked --release --workspace
           cargo test --locked --release -p rongpin-ocr
-          cargo test --locked --release --bin RongPin -- keys::tests editor::tests::annotation_history_shortcuts
+          cargo test --locked --release --bin RongPin -- keys::tests editor::tests::annotation_history_shortcuts capture::macos::tests
       - name: Sign, mount and test the native DMG, OCR and app menus
         run: bash scripts/package-macos.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

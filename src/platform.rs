@@ -133,9 +133,61 @@ impl View {
             surface,
         })
     }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn native_window(&self) -> &objc2_app_kit::NSWindow {
+        use tao::platform::macos::WindowExtMacOS;
+        // SAFETY: Tao owns this NSWindow for the lifetime of View. All View
+        // operations run on AppKit's main thread.
+        unsafe { &*self.win.ns_window().cast::<objc2_app_kit::NSWindow>() }
+    }
+
+    pub fn cover(&self, desktop: Desktop) {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::{
+                NSStatusWindowLevel, NSWindowAnimationBehavior,
+                NSWindowCollectionBehavior as Behavior,
+            };
+            let win = self.native_window();
+            win.setAnimationBehavior(NSWindowAnimationBehavior::None);
+            win.setHasShadow(false);
+            win.setCollectionBehavior(Behavior::CanJoinAllSpaces | Behavior::FullScreenAuxiliary);
+            win.setLevel(NSStatusWindowLevel + 1);
+        }
+        self.place_on(desktop, desktop.bounds);
+    }
+
+    pub fn place_on(&self, desktop: Desktop, area: Area) {
+        #[cfg(target_os = "macos")]
+        // Tao enqueues separate position and size changes using the old screen's
+        // scale. Commit one AppKit frame before painting or showing the window.
+        self.native_window()
+            .setFrame_display(desktop.window_frame(area), false);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = desktop;
+            self.place(area);
+        }
+    }
+
     pub fn place(&self, a: Area) {
-        self.win.set_outer_position(PhysicalPosition::new(a.x, a.y));
-        self.win.set_inner_size(PhysicalSize::new(a.w, a.h));
+        #[cfg(target_os = "macos")]
+        {
+            // Notices and clipboard pins are positioned on the primary screen.
+            let primary = self.win.primary_monitor().expect("No primary monitor");
+            let scale = primary.scale_factor();
+            let mut frame = self.native_window().frame();
+            frame.origin.x = a.x as f64 / scale;
+            frame.origin.y = (primary.size().height as f64 - a.y as f64 - a.h as f64) / scale;
+            frame.size.width = a.w as f64 / scale;
+            frame.size.height = a.h as f64 / scale;
+            self.native_window().setFrame_display(frame, false);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.win.set_outer_position(PhysicalPosition::new(a.x, a.y));
+            self.win.set_inner_size(PhysicalSize::new(a.w, a.h));
+        }
     }
     pub fn show(&self, focus: bool) {
         #[cfg(windows)]
@@ -184,6 +236,15 @@ impl View {
         #[cfg(not(windows))]
         self.win.set_visible(false);
         self.pointer = Pointer::default();
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::{NSFloatingWindowLevel, NSWindowCollectionBehavior};
+            let win = self.native_window();
+            win.setLevel(NSFloatingWindowLevel);
+            win.setCollectionBehavior(NSWindowCollectionBehavior::Default);
+            win.setContentSize(objc2_foundation::NSSize::new(1., 1.));
+        }
+        #[cfg(not(target_os = "macos"))]
         self.win.set_inner_size(PhysicalSize::new(1u32, 1u32));
     }
     pub fn menu(&self, menu: &Menu) {

@@ -112,18 +112,23 @@ impl App {
         }
         let (width, height) = pin_size(w, h, scale);
         let offset = (self.pins.len() % 6) as i32 * 18;
-        view.place(Area {
+        let frame = Area {
             x: at.map_or(
                 m.position().x + (m.size().width as i32 - width as i32) / 2 + offset,
-                |r| self.screen.x + r.x,
+                |r| self.desktop.bounds.x + r.x,
             ),
             y: at.map_or(
                 m.position().y + (m.size().height as i32 - height as i32) / 2 + offset,
-                |r| self.screen.y + r.y,
+                |r| self.desktop.bounds.y + r.y,
             ),
             w: width,
             h: height,
-        });
+        };
+        if at.is_some() {
+            view.place_on(self.desktop, frame);
+        } else {
+            view.place(frame);
+        }
 
         let id = view.win.id();
         let mut p = Pin {

@@ -1,4 +1,4 @@
-use crate::capture::{grab, Area};
+use crate::capture::{Area, Desktop};
 use anyhow::{ensure, Context, Result};
 use image::RgbaImage;
 use std::{
@@ -65,12 +65,17 @@ fn displacement(prev: &RgbaImage, next: &RgbaImage) -> Option<u32> {
     (best.1 != 0 && best.0 * 2 < still).then_some(best.1)
 }
 
-pub fn scroll(area: Area, stop: Receiver<bool>, report: impl Fn(String)) -> Result<Output> {
+pub fn scroll(
+    desktop: Desktop,
+    area: Area,
+    stop: Receiver<bool>,
+    report: impl Fn(String),
+) -> Result<Output> {
     ensure!(
         area.w >= 80 && area.h >= 100,
         "长截图选区至少需要 80 × 100 像素"
     );
-    let mut last = grab(area)?;
+    let mut last = desktop.grab(area)?;
     let mut bytes = last.clone().into_raw();
     let mut total = area.h;
     let mut tip = String::new();
@@ -80,7 +85,7 @@ pub fn scroll(area: Area, stop: Receiver<bool>, report: impl Fn(String)) -> Resu
             Err(RecvTimeoutError::Timeout) => {}
             _ => return Ok(Output::Cancelled),
         }
-        let current = grab(area)?;
+        let current = desktop.grab(area)?;
         if current == last {
             continue;
         }
@@ -121,6 +126,7 @@ pub fn ffmpeg() -> Option<PathBuf> {
 }
 
 pub fn record(
+    desktop: Desktop,
     area: Area,
     gif: bool,
     stop: Receiver<bool>,
@@ -189,7 +195,7 @@ pub fn record(
         let mut frames = 0;
         let mut last = 0;
         loop {
-            let frame = grab(area)?;
+            let frame = desktop.grab(area)?;
             let due = (started.elapsed().as_secs_f64() * fps as f64) as u64 + 1;
             while frames < due {
                 pipe.write_all(&frame)?;
@@ -260,7 +266,8 @@ fn recording_smoke_test() {
             std::thread::sleep(Duration::from_millis(600));
             let _ = tx.send(true);
         });
-        let Output::File(path) = record(a, gif, rx, |_| {}).unwrap() else {
+        let Output::File(path) = record(Desktop::current().unwrap(), a, gif, rx, |_| {}).unwrap()
+        else {
             panic!()
         };
         let output = Command::new(ffmpeg().unwrap())

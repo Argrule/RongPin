@@ -16,7 +16,7 @@ mod render;
 mod selection;
 mod toolbar;
 use anyhow::{ensure, Context, Result};
-use capture::Area;
+use capture::{Area, Desktop};
 use editor::Editor;
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use media::Photo;
@@ -124,7 +124,7 @@ struct App {
     mode: &'static str,
 
     stop: Option<mpsc::Sender<bool>>,
-    screen: Area,
+    desktop: Desktop,
 }
 
 impl App {
@@ -254,41 +254,50 @@ impl App {
         };
         self.view.paint(&c, 255, false)
     }
-    fn start(&mut self, kind: String, delay: Duration) {
+    fn start(&mut self, kind: String, delay: Duration) -> Result<()> {
+        let desktop = Desktop::current()?;
+        self.desktop = desktop;
         self.mode = "loading";
         let proxy = self.proxy.clone();
-        let screen = capture::desktop();
-        self.screen = screen;
         thread::spawn(move || {
             if !delay.is_zero() {
                 thread::sleep(delay);
             }
-            let shot =
-                capture::grab(screen).map(|img| (Arc::new(img), capture::windows_on_screen()));
+            let shot = desktop
+                .grab(desktop.bounds)
+                .map(|img| (Arc::new(img), capture::windows_on_screen()));
             let _ = proxy.send_event(Msg::Shot(kind, shot));
         });
+        Ok(())
     }
     fn file(&mut self, img: Photo) -> Result<()> {
         self.editor(img, vec![], "file".into())
     }
     fn editor(&mut self, img: Photo, windows: Vec<Area>, kind: String) -> Result<()> {
         if self.mode == "idle" {
-            self.screen = capture::desktop()
+            self.desktop = Desktop::current()?
         }
         if self.mode == "session" {
             self.view.conceal()
         }
         self.view.win.set_content_protection(false);
-        self.view.place(self.screen);
+        let screen = self.desktop.bounds;
+        self.view.cover(self.desktop);
+        #[cfg(target_os = "macos")]
+        {
+            let (x, y) = self.desktop.cursor();
+            self.view.pointer.pos = P(x, y);
+        }
+        #[cfg(not(target_os = "macos"))]
         if let Ok(pos) = self.view.win.cursor_position() {
             self.view.pointer.pos = P(
-                pos.x as f32 - self.screen.x as f32,
-                pos.y as f32 - self.screen.y as f32,
+                pos.x as f32 - screen.x as f32,
+                pos.y as f32 - screen.y as f32,
             );
         }
         self.editor = Some(Editor::new(
             img,
-            self.screen,
+            screen,
             windows,
             kind,
             self.view.win.scale_factor() as _,
@@ -302,9 +311,51 @@ impl App {
         self.view.show(true);
         Ok(())
     }
+    #[cfg(target_os = "macos")]
+    fn check_overlay(&mut self) -> Result<()> {
+        // Exercise the real window and crop path without recording the CI desktop.
+        let desktop = self.desktop;
+        let Area { w, h, .. } = desktop.bounds;
+        ensure!(w >= 200 && h >= 200, "Invalid display dimensions");
+        let mut img = image::RgbaImage::new(w, h);
+        let marker = image::Rgba([80, 110, 140, 255]);
+        img.put_pixel(w - 101, h - 83, marker);
+        self.mode = "loading";
+        self.editor(Arc::new(img), vec![], "capture".into())?;
+        let actual = self.view.native_window().frame();
+        ensure!(
+            actual == desktop.frame,
+            "Overlay frame {actual:?} does not match {:?}",
+            desktop.frame
+        );
+        ensure!(
+            self.view.win.inner_size() == PhysicalSize::new(w, h),
+            "Overlay backing size mismatch"
+        );
+        let editor = self.editor.as_mut().context("Missing capture editor")?;
+        self.view.pointer.pos = P((w - 101) as f32, (h - 83) as f32);
+        editor.input(Input::Down(MouseButton::Left, false), &self.view, None)?;
+        self.view.pointer.pos = P((w - 4) as f32, (h - 2) as f32);
+        editor.input(Input::Move, &self.view, None)?;
+        editor.input(Input::Up(MouseButton::Left), &self.view, None)?;
+        let (crop, _) = editor.export()?;
+        ensure!(
+            crop.dimensions() == (97, 81) && *crop.get_pixel(0, 0) == marker,
+            "Incorrect bottom-right crop"
+        );
+        self.hide();
+        ui_trace(&format!(
+            "Full display {w}x{h} at {}x and bottom-right crop verified",
+            desktop.scale
+        ));
+        Ok(())
+    }
+
     fn begin_session(&mut self, kind: String, mut a: Area) -> Result<()> {
-        a.x += self.screen.x;
-        a.y += self.screen.y;
+        let desktop = self.desktop;
+        let screen = desktop.bounds;
+        a.x += screen.x;
+        a.y += screen.y;
         ensure!(a.w >= 8 && a.h >= 8, "选区过小");
         if kind == "scroll" {
             ensure!(a.w >= 80 && a.h >= 100, "长截图选区至少需要 80 × 100 像素");
@@ -323,7 +374,6 @@ impl App {
         win.set_content_protection(true);
         let s = win.scale_factor();
         let (w, h) = ((394. * s) as u32, (58. * s) as u32);
-        let screen = self.screen;
         let right = screen.x + (screen.w.saturating_sub(w)) as i32;
         let bottom = screen.y + (screen.h.saturating_sub(h)) as i32;
         let below = a.y + a.h as i32 + 12;
@@ -332,12 +382,15 @@ impl App {
         } else {
             (a.y - h as i32 - 12).max(screen.y + 8)
         };
-        self.view.place(Area {
-            x: a.x.clamp(screen.x, right),
-            y,
-            w,
-            h,
-        });
+        self.view.place_on(
+            desktop,
+            Area {
+                x: a.x.clamp(screen.x, right),
+                y,
+                w,
+                h,
+            },
+        );
         self.panel = if kind == "scroll" {
             "请缓慢向下滚动"
         } else {
@@ -355,9 +408,9 @@ impl App {
                 let _ = p.send_event(Msg::Progress(text));
             };
             let result = if kind == "scroll" {
-                session::scroll(a, rx, report)
+                session::scroll(desktop, a, rx, report)
             } else {
-                session::record(a, kind == "gif", rx, report)
+                session::record(desktop, a, kind == "gif", rx, report)
             };
             let _ = p.send_event(Msg::Done(result));
         });
@@ -621,7 +674,7 @@ impl App {
                 } else {
                     Duration::from_secs(self.tray.delay)
                 };
-                self.start(cmd.to_owned(), delay)
+                self.start(cmd.to_owned(), delay)?
             }
             "open" | "openPin" => {
                 if let Some(uri) = media::open()? {
@@ -825,7 +878,7 @@ fn new_app(target: &Target, proxy: Proxy) -> Result<App> {
         proxy,
         mode: "idle",
         stop: None,
-        screen: capture::desktop(),
+        desktop: Desktop::current()?,
     };
     if app.keys.has_conflict() {
         app.retry_later()
@@ -906,7 +959,7 @@ fn run() -> Result<()> {
                 return;
             }
             ui_trace("All six global shortcuts registered");
-            if let Err(e) = app.tray.check_macos_ui() {
+            if let Err(e) = app.check_overlay().and_then(|_| app.tray.check_macos_ui()) {
                 eprintln!("::error::{e:#}");
                 *flow = ControlFlow::ExitWithCode(1);
                 return;
