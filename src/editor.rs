@@ -17,6 +17,8 @@ pub struct Editor {
     pub src: Photo,
     #[cfg(target_os = "macos")]
     committed: bool,
+    #[cfg(target_os = "macos")]
+    composition: Option<mac::Composition>,
     frame: Option<Canvas>,
     pub file: bool,
     pub mode: String,
@@ -49,6 +51,8 @@ impl Editor {
             frame: None,
             #[cfg(target_os = "macos")]
             committed: false,
+            #[cfg(target_os = "macos")]
+            composition: None,
             file,
             mode,
             whole,
@@ -235,7 +239,19 @@ impl Editor {
     pub fn end_input_batch(&mut self) {
         self.committed = false;
     }
+    #[cfg(target_os = "macos")]
+    pub fn check_composition(&self) -> Result<()> {
+        self.composition
+            .as_ref()
+            .context("Missing native IME client")?
+            .check()
+    }
     pub fn finish(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.composition = None;
+            self.committed = false;
+        }
         if let Some(m) = self.draft.take() {
             if m.tool != "text" || !m.text.trim().is_empty() {
                 self.marks.push(m)
@@ -286,6 +302,11 @@ impl Editor {
             self.sampling = false
         } else if self.draft.is_some() {
             self.draft = None;
+            #[cfg(target_os = "macos")]
+            {
+                self.composition = None;
+                self.committed = false;
+            }
             self.drag = None
         } else if self.drag.take().is_some() {
             if self.area.is_some_and(|r| r.2 < 1. || r.3 < 1.) {
@@ -689,6 +710,17 @@ impl Editor {
         };
         if let Some(m) = self.writing() {
             let p = self.map.p(m.caret());
+            #[cfg(target_os = "macos")]
+            {
+                let size = m.size * self.map.2;
+                if self.composition.is_none() {
+                    self.composition = mac::Composition::open(&view.win);
+                }
+                if let Some(input) = &self.composition {
+                    input.place(p, size);
+                    return Ok(cmd);
+                }
+            }
             view.win
                 .set_ime_position(PhysicalPosition::new(p.0 as i32, p.1 as i32))
         }
@@ -721,6 +753,27 @@ mod tests {
             1.25,
         )
     }
+    #[test]
+    fn pin_is_immediately_left_of_cancel() {
+        let mut e = sample_editor();
+        e.area = Some(R(60., 40., 910., 378.));
+        for (more, tool, dpi) in [(false, "move", 1.), (true, "text", 2.)] {
+            e.more = more;
+            e.tool = tool;
+            e.dpi = dpi;
+            let bar = e.bar().unwrap();
+            let mut ids = Vec::new();
+            for x in 0..1080 {
+                if let Some(button) = bar.hit(P(x as f32, 451.)) {
+                    if ids.last() != Some(&button.1) {
+                        ids.push(button.1);
+                    }
+                }
+            }
+            assert!(ids.ends_with(&["save", "pin", "close", "copy"]), "{ids:?}");
+        }
+    }
+
     #[test]
     fn select_window_and_export_marks() {
         let mut e = sample_editor();

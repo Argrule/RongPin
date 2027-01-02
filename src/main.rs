@@ -320,7 +320,7 @@ impl App {
         Ok(())
     }
     #[cfg(target_os = "macos")]
-    fn check_overlay(&mut self, target: &Target) -> Result<()> {
+    fn check_overlay(&mut self) -> Result<()> {
         // Exercise the real window and crop path without recording the CI desktop.
         let desktop = self.desktop;
         let Area { w, h, .. } = desktop.bounds;
@@ -367,11 +367,28 @@ impl App {
             editor.input(Input::Text(digit.into()), &self.view, None)?;
             editor.input(Input::Key(key, digit.into()), &self.view, None)?;
         }
-        editor.input(Input::Text("测试".into()), &self.view, None)?;
-        editor.input(Input::Key(KeyCode::Space, " ".into()), &self.view, None)?;
+        editor.check_composition()?;
+        ensure!(
+            editor.draft.as_ref().unwrap().text == "1123",
+            "Unconfirmed text entered the annotation"
+        );
+        // AppKit queued a real ReceivedImeText event. Check the annotation after
+        // Tao drains the next batch, including any accidental duplicates.
+        self.view.win.request_redraw();
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_overlay_commit(&mut self, target: &Target) -> Result<()> {
+        let desktop = self.desktop;
+        let Area { w, h, .. } = desktop.bounds;
+        let editor = self
+            .editor
+            .as_ref()
+            .context("Editor closed during composition")?;
         ensure!(
             editor.draft.as_ref().unwrap().text == "1123测试",
-            "IME double input"
+            "Missing or duplicate IME commit"
         );
         let (emoji, _) = render::card("😀")?;
         ensure!(
@@ -1015,6 +1032,8 @@ fn run() -> Result<()> {
     let mut state = None;
     #[cfg(target_os = "macos")]
     let mut check_ui = checking_macos_ui();
+    #[cfg(target_os = "macos")]
+    let mut check_commit = false;
     ev.run(move |event, target, flow| {
         // AppKit must finish launching before we install the status item.
         #[cfg(target_os = "macos")]
@@ -1037,6 +1056,17 @@ fn run() -> Result<()> {
             return;
         };
         #[cfg(target_os = "macos")]
+        if check_commit && matches!(event, Event::MainEventsCleared) {
+            *flow = match app.check_overlay_commit(target) {
+                Ok(()) => ControlFlow::Exit,
+                Err(e) => {
+                    eprintln!("::error::{e:#}");
+                    ControlFlow::ExitWithCode(1)
+                }
+            };
+            return;
+        }
+        #[cfg(target_os = "macos")]
         if check_ui && matches!(event, Event::MainEventsCleared) {
             check_ui = false;
             // Keep AppKit's synchronous menu highlighting out of the overlay's
@@ -1044,8 +1074,11 @@ fn run() -> Result<()> {
             if std::env::args_os().nth(1).as_deref()
                 == Some(std::ffi::OsStr::new("--check-macos-overlay"))
             {
-                *flow = match app.check_overlay(target) {
-                    Ok(()) => ControlFlow::Exit,
+                *flow = match app.check_overlay() {
+                    Ok(()) => {
+                        check_commit = true;
+                        ControlFlow::Poll
+                    }
                     Err(e) => {
                         eprintln!("::error::{e:#}");
                         ControlFlow::ExitWithCode(1)
@@ -1090,7 +1123,11 @@ fn run() -> Result<()> {
                 app.notice(target, &format!("{e:#}"))
             }
         }
-        app.timers(flow)
+        app.timers(flow);
+        #[cfg(target_os = "macos")]
+        if check_commit && matches!(flow, ControlFlow::Wait) {
+            *flow = ControlFlow::Poll;
+        }
     })
 }
 fn startup_error(e: anyhow::Error) {

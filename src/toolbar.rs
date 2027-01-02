@@ -43,8 +43,8 @@ impl Bar {
             items.extend([("scrollMode", "滚动长截图"), ("video", "区域录制")])
         }
         items.extend([
-            ("pin", shortcut("贴图  Ctrl+T", "贴图  Cmd+T")),
             ("save", shortcut("保存  Ctrl+S", "保存  Cmd+S")),
+            ("pin", shortcut("贴图  Ctrl+T", "贴图  Cmd+T")),
             ("close", "取消  Esc"),
             ("copy", shortcut("复制  Enter", "复制  Cmd+C")),
         ]);

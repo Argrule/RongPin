@@ -28,8 +28,10 @@ fn main() {
     }
     if os == "macos" {
         println!("cargo:rerun-if-changed=src/mac_native.m");
+        println!("cargo:rerun-if-changed=src/mac_ime.m");
         cc::Build::new()
             .file("src/mac_native.m")
+            .file("src/mac_ime.m")
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("rongpin_mac");

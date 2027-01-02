@@ -10,6 +10,10 @@ use std::{
 };
 
 unsafe extern "C" {
+    fn rp_ime_open(host: *mut c_void) -> *mut c_void;
+    fn rp_ime_move(token: *mut c_void, x: f64, y: f64, size: f64);
+    fn rp_ime_close(token: *mut c_void);
+    fn rp_ime_check(token: *mut c_void) -> i32;
     fn rp_authorize() -> bool;
     fn rp_grab(display: u32, x: u32, y: u32, w: u32, h: u32, pw: u32, ph: u32, out: *mut u8)
         -> i32;
@@ -38,6 +42,33 @@ unsafe extern "C" {
         token: *mut c_void,
         done: extern "C" fn(*mut c_void, *const c_char),
     );
+}
+
+// The NSView retains its own composition buffer. It is installed and removed
+// on the AppKit thread, with one retained reference per annotation draft.
+pub struct Composition(ptr::NonNull<c_void>);
+
+impl Composition {
+    pub fn open(win: &tao::window::Window) -> Option<Self> {
+        use tao::platform::macos::WindowExtMacOS;
+        ptr::NonNull::new(unsafe { rp_ime_open(win.ns_view()) }).map(Self)
+    }
+
+    pub fn place(&self, at: crate::render::P, size: f32) {
+        unsafe { rp_ime_move(self.0.as_ptr(), at.0.into(), at.1.into(), size.into()) }
+    }
+
+    pub fn check(&self) -> Result<()> {
+        let stage = unsafe { rp_ime_check(self.0.as_ptr()) };
+        ensure!(stage == 0, "Native IME preview failed at step {stage}");
+        Ok(())
+    }
+}
+
+impl Drop for Composition {
+    fn drop(&mut self) {
+        unsafe { rp_ime_close(self.0.as_ptr()) }
+    }
 }
 
 pub fn authorize() -> bool {
