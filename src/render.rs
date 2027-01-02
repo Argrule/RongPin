@@ -108,6 +108,51 @@ pub fn is_opaque(img: &RgbaImage) -> bool {
     img.as_raw().as_chunks::<4>().0.iter().all(|p| p[3] == 255)
 }
 
+// Retain the scaled image only while the user is interacting. The frame
+// contains the previous overlay. Restore just the rows it touched.
+#[derive(Default)]
+pub struct PinFrame {
+    frame: Option<Canvas>,
+    clean: Option<tiny_skia::Pixmap>,
+    dirty: (u32, u32),
+}
+impl PinFrame {
+    pub fn prepare(
+        &mut self,
+        img: &RgbaImage,
+        m: Map,
+        opaque: bool,
+        size: (u32, u32),
+        dirty: (u32, u32),
+    ) -> Result<&mut Canvas> {
+        let (w, h) = size;
+        if !self
+            .frame
+            .as_ref()
+            .is_some_and(|c| c.0.width() == w && c.0.height() == h)
+        {
+            *self = Self::default();
+            let mut c = Canvas::new(w, h)?;
+            c.pin_image(img, m, opaque);
+            c.frame(c.bounds().pad(-0.5), 0x8992a1, 1., false);
+            self.frame = Some(c);
+        }
+        let frame = self.frame.as_mut().unwrap();
+        if let Some(clean) = &self.clean {
+            let stride = w as usize * 4;
+            let (a, b) = self.dirty;
+            if a < b && a < h {
+                let span = a as usize * stride..b.min(h) as usize * stride;
+                frame.0.data_mut()[span.clone()].copy_from_slice(&clean.data()[span]);
+            }
+        } else if dirty.0 < dirty.1 && frame.0.data().len() <= 32 * 1024 * 1024 {
+            self.clean = Some(frame.0.clone());
+        }
+        self.dirty = dirty;
+        Ok(frame)
+    }
+}
+
 pub struct Canvas(pub Pixmap);
 impl Canvas {
     pub fn new(w: u32, h: u32) -> Result<Self> {
@@ -224,6 +269,22 @@ impl Canvas {
         let (w, h) = (self.0.width(), self.0.height());
         // Leave a margin around half-pixel edges for the rasterizer's
         // fixed-point coverage rounding. Letterboxing uses the usual path.
+        if !opaque && m.2 == 1. && m.0 == 0. && m.1 == 0. && (w, h) == img.dimensions() {
+            // Flatten directly onto the white backing, without a premultiplied clone.
+            for (dst, src) in self
+                .0
+                .data_mut()
+                .chunks_exact_mut(4)
+                .zip(img.as_raw().chunks_exact(4))
+            {
+                let a = src[3] as u16;
+                for i in 0..3 {
+                    dst[i] = ((src[i] as u16 * a + 127) / 255 + 255 - a) as u8;
+                }
+                dst[3] = 255;
+            }
+            return;
+        }
         if opaque
             && m.0 == 0.
             && m.1 == 0.
@@ -395,7 +456,8 @@ fn scale_on_white(img: &RgbaImage, dst: &mut [u8], width: usize, scale: f32) {
             let white = 1. - (a + b + c + d);
             let (tl, tr, bl, br) = (top[l], top[r], bottom[l], bottom[r]);
             let norm = |x: u8| x as f32 * (1. / 255.);
-            for i in 0..4 {
+            pixel[3] = 255; // This fast path is restricted to opaque sources.
+            for i in 0..3 {
                 let value = a * norm(tl[i]) + b * norm(tr[i]) + c * norm(bl[i]) + d * norm(br[i]);
                 // At 2^23, adjacent f32 values are exactly one apart. Adding
                 // that bias rounds [0,255] to nearest-even in the low byte,
@@ -649,4 +711,24 @@ fn map_round_trip() {
     assert!(m.inv(m.p(p)).dist(p) < 0.001);
     let q = m.inv(P(0., 0.));
     assert!(q.1 < 0.);
+}
+
+#[test]
+fn pin_frame_restores_old_overlays_and_transparency() {
+    let img = RgbaImage::from_fn(320, 240, |x, y| {
+        image::Rgba([x as u8, 100, y as u8, (x + y) as u8])
+    });
+    let mut cache = PinFrame::default();
+    for (w, h) in [(320, 240), (160, 120)] {
+        let m = Map::fit(w as _, h as _, &img, f32::MAX);
+        let mut reference = Canvas::new(w, h).unwrap();
+        reference.fill(reference.bounds(), WHITE, 255);
+        reference.image(&img, m, false);
+        reference.frame(reference.bounds().pad(-0.5), 0x8992a1, 1., false);
+        let c = cache.prepare(&img, m, false, (w, h), (14, 60)).unwrap();
+        assert_eq!(c.0, reference.0);
+        c.fill(R(0., 15., 108., 40.), BLUE, 92);
+        let c = cache.prepare(&img, m, false, (w, h), (0, 0)).unwrap();
+        assert_eq!(c.0, reference.0);
+    }
 }

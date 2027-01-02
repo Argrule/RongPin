@@ -90,8 +90,8 @@ pub struct View {
     pub pointer: Pointer,
     #[cfg(windows)]
     bitmap: Option<Bitmap>,
-    #[cfg(windows)]
-    pin: bool,
+    #[cfg(not(windows))]
+    opacity: u8,
     #[cfg(not(windows))]
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
 }
@@ -127,8 +127,8 @@ impl View {
             pointer: Pointer::default(),
             #[cfg(windows)]
             bitmap: None,
-            #[cfg(windows)]
-            pin,
+            #[cfg(not(windows))]
+            opacity: 255,
             #[cfg(not(windows))]
             surface,
         })
@@ -223,6 +223,12 @@ impl View {
         self.win.set_always_on_top(enable);
         Ok(())
     }
+    pub fn release_bitmap(&mut self) {
+        #[cfg(windows)]
+        {
+            self.bitmap = None;
+        }
+    }
     pub fn conceal(&mut self) {
         #[cfg(windows)]
         unsafe {
@@ -300,14 +306,23 @@ impl View {
                 ULW_ALPHA,
             )?;
         }
-        // A static pin shouldn't retain a second full-size backing image.
-        if !self.pin {
-            self.bitmap = Some(bitmap);
-        }
+        self.bitmap = Some(bitmap);
         Ok(())
     }
     #[cfg(not(windows))]
-    pub fn paint(&mut self, c: &Canvas, _opacity: u8, _through: bool) -> Result<()> {
+    pub fn paint(&mut self, c: &Canvas, opacity: u8, _through: bool) -> Result<()> {
+        if self.opacity != opacity {
+            let alpha = f64::from(opacity) / 255.;
+            #[cfg(target_os = "macos")]
+            self.native_window().setAlphaValue(alpha);
+            #[cfg(target_os = "linux")]
+            {
+                use gtk::prelude::WidgetExt;
+                use tao::platform::unix::WindowExtUnix;
+                self.win.gtk_window().set_opacity(alpha);
+            }
+            self.opacity = opacity;
+        }
         self.surface
             .resize(c.0.width().try_into()?, c.0.height().try_into()?)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -323,7 +338,7 @@ impl View {
 }
 
 #[cfg(windows)]
-struct Bitmap {
+pub(crate) struct Bitmap {
     size: (i32, i32),
     dc: HDC,
     bmp: HBITMAP,
@@ -333,7 +348,7 @@ struct Bitmap {
 
 #[cfg(windows)]
 impl Bitmap {
-    fn new(w: i32, h: i32) -> Result<Self> {
+    pub(crate) fn new(w: i32, h: i32) -> Result<Self> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as _,
@@ -367,6 +382,45 @@ impl Bitmap {
                 bits: bits.cast(),
             })
         }
+    }
+
+    pub(crate) fn size(&self) -> (i32, i32) {
+        self.size
+    }
+    pub(crate) fn capture_from(&mut self, src: HDC, x: i32, y: i32) -> Result<()> {
+        unsafe {
+            BitBlt(
+                self.dc,
+                0,
+                0,
+                self.size.0,
+                self.size.1,
+                Some(src),
+                x,
+                y,
+                SRCCOPY | CAPTUREBLT,
+            )?;
+            // GDI may batch writes to the DIB. Flush before CPU access.
+            GdiFlush().ok()?;
+        }
+        Ok(())
+    }
+    pub(crate) fn rgba(&self) -> Result<image::RgbaImage> {
+        let (w, h) = self.size;
+        // Only read this top-down DIB after capture_from has flushed GDI.
+        let pixels = unsafe { std::slice::from_raw_parts(self.bits, w as usize * h as usize) };
+        let mut output = image::RgbaImage::new(w as u32, h as u32);
+        for (dst, &pixel) in output
+            .as_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(pixels)
+        {
+            let [b, g, r, _] = pixel.to_le_bytes();
+            *dst = [r, g, b, 255];
+        }
+        Ok(output)
     }
 
     fn write(&mut self, c: &Canvas) {
@@ -410,5 +464,23 @@ fn bitmap_rewrites_bgra_including_alpha() {
         for (&bgra, p) in out.iter().zip(c.0.data().chunks_exact(4)) {
             assert_eq!(bgra.to_le_bytes(), [p[2], p[1], p[0], p[3]]);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn capture_reuses_top_down_bitmap() {
+    let mut src = Bitmap::new(17, 9).unwrap();
+    let mut dst = Bitmap::new(7, 5).unwrap();
+    let mut canvas = Canvas::new(17, 9).unwrap();
+    for red in [45, 221] {
+        for (i, p) in canvas.0.data_mut().chunks_exact_mut(4).enumerate() {
+            p.copy_from_slice(&[red, i as u8, 77, 255]);
+        }
+        src.write(&canvas);
+        dst.capture_from(src.dc, 3, 2).unwrap();
+        let img = dst.rgba().unwrap();
+        assert_eq!(img.get_pixel(0, 0).0, [red, 37, 77, 255]);
+        assert_eq!(img.get_pixel(6, 4).0, [red, 111, 77, 255]);
     }
 }

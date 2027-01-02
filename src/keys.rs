@@ -95,6 +95,16 @@ fn mac_label(binding: &str) -> String {
         .collect()
 }
 
+// Static menu hints are platform-specific. Global bindings use the
+// currently registered user preference instead.
+pub fn shortcut(standard: &'static str, mac: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        standard
+    }
+}
+
 pub struct Keys {
     manager: GlobalHotKeyManager,
     path: PathBuf,

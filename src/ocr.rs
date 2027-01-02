@@ -68,10 +68,18 @@ pub fn worker(proxy: Proxy) -> Sender<Job> {
                 if engine.is_none() {
                     engine = Some(load_engine()?);
                 }
-                engine.as_mut().unwrap().recognize(&src)
+                engine.as_mut().unwrap().recognize_while(
+                    &src,
+                    || job.lifetime.strong_count() > 0,
+                    |boxes| {
+                        let _ = proxy.send_event(Msg::Detected(job.id, job.serial, boxes.to_vec()));
+                    },
+                )
             }))
             .unwrap_or_else(|_| Err(anyhow::anyhow!("ONNX Runtime 加载失败，请检查运行库版本")));
-            let _ = proxy.send_event(Msg::Recognized(job.id, job.serial, result));
+            if job.lifetime.strong_count() > 0 {
+                let _ = proxy.send_event(Msg::Recognized(job.id, job.serial, result));
+            }
         }
     });
     tx

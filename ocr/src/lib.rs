@@ -2,16 +2,15 @@
 use anyhow::{ensure, Context, Result};
 use image::{
     imageops::{self, FilterType},
-    RgbaImage,
+    GenericImageView, Rgba, RgbaImage,
 };
-use ort::{session::Session, value::Tensor};
-use serde::Serialize;
+use ort::{session::Session, value::TensorRef};
 use std::path::{Path, PathBuf};
 
 const DET: &[u8] = include_bytes!("../../models/ch_PP-OCRv4_det_infer.onnx");
 const REC: &[u8] = include_bytes!("../../models/ch_PP-OCRv4_rec_infer.onnx");
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone)]
 pub struct Line {
     pub text: String,
     pub x: u32,
@@ -23,11 +22,11 @@ pub struct Line {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Rect {
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
 }
 pub struct Engine {
     det: Session,
@@ -81,28 +80,58 @@ impl Engine {
     }
 
     pub fn recognize(&mut self, img: &RgbaImage) -> Result<Vec<Line>> {
+        self.recognize_while(img, || true, |_| {})
+    }
+
+    /// Report text boxes before recognition, so the UI can hit-test blank areas.
+    /// A cancelled job returns no partial text and releases its buffers.
+    pub fn recognize_while(
+        &mut self,
+        img: &RgbaImage,
+        active: impl Fn() -> bool,
+        detected: impl FnOnce(&[Rect]),
+    ) -> Result<Vec<Line>> {
         let (w, h) = img.dimensions();
         ensure!(w > 0 && h > 0, "空白图片");
-        let mut lines = Vec::new();
+        let mut regions = Vec::new();
+        let mut scratch = Vec::new();
         // Overlap tiles vertically so characters on scroll screenshot seams are not clipped.
         let mut top = 0;
         loop {
             let height = (h - top).min(1800);
-            let tile = imageops::crop_imm(img, 0, top, w, height).to_image();
-            for mut r in self.detect(&tile)? {
+            if !active() {
+                return Ok(Vec::new());
+            }
+            let tile = imageops::crop_imm(img, 0, top, w, height);
+            for mut r in self.detect(&*tile, &mut scratch)? {
                 let center = r.y + r.h / 2;
                 if (top > 0 && center < 80) || (top + height < h && center >= height - 80) {
                     continue;
                 }
                 r.y += top;
-                if let Some(line) = self.read(img, r)? {
-                    lines.push(line);
-                }
+                regions.push(r);
             }
             if top + height >= h {
                 break;
             }
             top += height - 160;
+        }
+        if !active() {
+            return Ok(Vec::new());
+        }
+        detected(&regions);
+        // Keep a small reusable line buffer, not a full detector tensor.
+        if scratch.capacity() > 3 * 48 * 3200 {
+            scratch = Vec::new();
+        }
+        let mut lines = Vec::with_capacity(regions.len());
+        for r in regions {
+            if !active() {
+                return Ok(Vec::new());
+            }
+            if let Some(line) = self.read(img, r, &mut scratch, &active)? {
+                lines.push(line);
+            }
         }
         lines.sort_by_key(|r| r.y + r.h / 2);
         let mut i = 0;
@@ -119,13 +148,17 @@ impl Engine {
         }
         Ok(lines)
     }
-    fn detect(&mut self, img: &RgbaImage) -> Result<Vec<Rect>> {
+    fn detect(
+        &mut self,
+        img: &impl GenericImageView<Pixel = Rgba<u8>>,
+        scratch: &mut Vec<f32>,
+    ) -> Result<Vec<Rect>> {
         let (w, h) = img.dimensions();
         // Small UI text benefits from upsampling. Stride of the detector is 32.
         let scale = (1536. / w.max(h) as f32).min(2.);
         let align = |n: u32| ((n as f32 * scale / 32.).round() as usize).max(1) * 32;
         let (dw, dh) = (align(w), align(h));
-        let tensor = preprocess(img, dw, dh, dw)?;
+        let tensor = preprocess(img, dw, dh, dw, scratch)?;
         let pred = self.det.run(ort::inputs![tensor])?;
         let (_, map) = pred[0].try_extract_tensor::<f32>()?;
         ensure!(map.len() == dw * dh, "检测模型输出尺寸错误");
@@ -135,14 +168,20 @@ impl Engine {
         }
         Ok(boxes)
     }
-    fn read(&mut self, img: &RgbaImage, r: Rect) -> Result<Option<Line>> {
-        let crop = imageops::crop_imm(img, r.x, r.y, r.w, r.h).to_image();
-        let (mut text, mut centers, mut score) = self.decode(&crop, r)?;
+    fn read(
+        &mut self,
+        img: &RgbaImage,
+        r: Rect,
+        scratch: &mut Vec<f32>,
+        active: &impl Fn() -> bool,
+    ) -> Result<Option<Line>> {
+        let crop = imageops::crop_imm(img, r.x, r.y, r.w, r.h);
+        let (mut text, mut centers, mut score) = self.decode(&*crop, r, scratch)?;
         // Retry uncertain text only. Keep the original if a shorter reading
         // merely drops difficult characters to raise its mean confidence.
-        if score < 0.86 && r.w <= 3200 && r.h <= 160 {
-            if let Some(clear) = contrast(&crop) {
-                let (retry, positions, quality) = self.decode(&clear, r)?;
+        if score < 0.86 && r.w <= 3200 && r.h <= 160 && active() {
+            if let Some(clear) = contrast(&*crop) {
+                let (retry, positions, quality) = self.decode(&clear, r, scratch)?;
                 if quality > score + 0.04
                     && positions.len() >= centers.len()
                     && !retry.trim().is_empty()
@@ -154,7 +193,7 @@ impl Engine {
         if text.trim().is_empty() || score < 0.53 {
             return Ok(None);
         }
-        restore_spaces(&crop, r, &mut text, &mut centers)?;
+        restore_spaces(&*crop, r, &mut text, &mut centers)?;
         let mut edges = vec![r.x as f32];
         edges.extend(centers.windows(2).map(|p| (p[0] + p[1]) / 2.));
         edges.push((r.x + r.w) as f32);
@@ -168,10 +207,15 @@ impl Engine {
         }))
     }
 
-    fn decode(&mut self, crop: &RgbaImage, r: Rect) -> Result<(String, Vec<f32>, f32)> {
+    fn decode(
+        &mut self,
+        crop: &impl GenericImageView<Pixel = Rgba<u8>>,
+        r: Rect,
+        scratch: &mut Vec<f32>,
+    ) -> Result<(String, Vec<f32>, f32)> {
         let width = ((r.w as f32 * 48. / r.h as f32).ceil() as usize).clamp(8, 3200);
         let padded = width.div_ceil(8) * 8;
-        let input = preprocess(crop, width, 48, padded)?;
+        let input = preprocess(crop, width, 48, padded, scratch)?;
         let pred = self.rec.run(ort::inputs![input])?;
         let (shape, data) = pred[0].try_extract_tensor::<f32>()?;
         let n = *shape.last().context("识别输出为空")? as usize;
@@ -211,12 +255,12 @@ fn luminance(p: &image::Rgba<u8>) -> u8 {
     (255 - (255 - gray) * a / 255) as u8
 }
 
-fn contrast(img: &RgbaImage) -> Option<RgbaImage> {
+fn contrast(img: &impl GenericImageView<Pixel = Rgba<u8>>) -> Option<RgbaImage> {
     let mut hist = [0usize; 256];
-    for px in img.pixels() {
-        hist[luminance(px) as usize] += 1;
+    for (_, _, px) in img.pixels() {
+        hist[luminance(&px) as usize] += 1;
     }
-    let count = img.as_raw().len() / 4;
+    let count = img.width() as usize * img.height() as usize;
     let percentile = |percent| {
         let mut total = 0;
         hist.iter()
@@ -233,7 +277,7 @@ fn contrast(img: &RgbaImage) -> Option<RgbaImage> {
         return None;
     }
     Some(RgbaImage::from_fn(img.width(), img.height(), |x, y| {
-        let l = luminance(img.get_pixel(x, y)).clamp(lo, hi);
+        let l = luminance(&img.get_pixel(x, y)).clamp(lo, hi);
         let gray = (u16::from(if invert { hi - l } else { l - lo }) * 255 / u16::from(range)) as u8;
         image::Rgba([gray, gray, gray, 255])
     }))
@@ -242,7 +286,7 @@ fn contrast(img: &RgbaImage) -> Option<RgbaImage> {
 // A CTC blank can separate letters in one word. Require both an unusually
 // large step and visible whitespace for gaps narrower than 35% of line height.
 fn restore_spaces(
-    img: &RgbaImage,
+    img: &impl GenericImageView<Pixel = Rgba<u8>>,
     r: Rect,
     text: &mut String,
     centers: &mut Vec<f32>,
@@ -271,7 +315,7 @@ fn restore_spaces(
             let mut low = 255u8;
             let mut high = 0u8;
             for y in 0..r.h {
-                let v = luminance(img.get_pixel(x - r.x, y));
+                let v = luminance(&img.get_pixel(x - r.x, y));
                 low = low.min(v);
                 high = high.max(v);
             }
@@ -300,9 +344,20 @@ fn restore_spaces(
     Ok(())
 }
 
-fn preprocess(img: &RgbaImage, w: usize, h: usize, pad: usize) -> Result<Tensor<f32>> {
+fn preprocess<'a>(
+    img: &impl GenericImageView<Pixel = Rgba<u8>>,
+    w: usize,
+    h: usize,
+    pad: usize,
+    tensor: &'a mut Vec<f32>,
+) -> Result<TensorRef<'a, f32>> {
     let scaled = imageops::resize(img, w as u32, h as u32, FilterType::Triangle);
-    let mut tensor = vec![0f32; 3 * pad * h];
+    tensor.resize(3 * pad * h, 0.);
+    if pad > w {
+        for row in tensor.chunks_exact_mut(pad) {
+            row[w..].fill(0.);
+        }
+    }
     for (x, y, px) in scaled.enumerate_pixels() {
         let alpha = px[3] as f32 / 255.;
         for c in 0..3 {
@@ -310,7 +365,10 @@ fn preprocess(img: &RgbaImage, w: usize, h: usize, pad: usize) -> Result<Tensor<
             tensor[(c * h + y as usize) * pad + x as usize] = bgr / 127.5 - 1.;
         }
     }
-    Ok(Tensor::from_array(([1usize, 3, h, pad], tensor))?)
+    Ok(TensorRef::from_array_view((
+        [1usize, 3, h, pad],
+        &**tensor,
+    ))?)
 }
 
 // The detector emits shrunk text areas. Flood-fill the threshold map, expand
@@ -405,6 +463,18 @@ mod tests {
         let img = image::load_from_memory(include_bytes!("../../tests/ocr.png"))
             .unwrap()
             .into_rgba8();
+        let alive = std::cell::Cell::new(true);
+        let cancelled = e
+            .recognize_while(
+                &img,
+                || alive.get(),
+                |boxes| {
+                    assert!(!boxes.is_empty());
+                    alive.set(false);
+                },
+            )
+            .unwrap();
+        assert!(!alive.get() && cancelled.is_empty());
         let lines = e.recognize(&img).unwrap();
         assert!(
             lines.iter().any(|l| l.text == "Hello World 12345"),
@@ -433,7 +503,10 @@ mod tests {
                     115 + (u16::from(luminance(img.get_pixel(x, y))) * u16::from(gain) / 255) as u8;
                 image::Rgba([shade, shade, shade, 255])
             });
-            let after = e.read(&dim, bounds).unwrap().unwrap();
+            let after = e
+                .read(&dim, bounds, &mut Vec::new(), &|| true)
+                .unwrap()
+                .unwrap();
             assert_eq!(after.text, "Hello World 12345");
             assert_eq!(after.edges.len(), after.text.chars().count() + 1);
         }

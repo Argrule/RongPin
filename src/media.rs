@@ -74,17 +74,6 @@ pub fn choose_folder() -> Option<std::path::PathBuf> {
         .pick_folder()
 }
 
-pub fn quick_save(dir: &mut Option<std::path::PathBuf>, img: &RgbaImage) -> Result<bool> {
-    if dir.is_none() {
-        *dir = choose_folder();
-    }
-    let Some(dir) = dir else { return Ok(false) };
-    let path = dir.join(format!("RongPin-{}.png", crate::stamp()));
-    let file = std::fs::File::create_new(&path)?;
-    write_png(file, img)?;
-    Ok(true)
-}
-
 fn write_png(out: impl std::io::Write, img: &RgbaImage) -> Result<()> {
     let encoder = PngEncoder::new_with_quality(out, CompressionType::Fast, FilterType::Sub);
     #[cfg(target_os = "macos")]
@@ -117,7 +106,19 @@ fn mac_png_roundtrip() {
     assert_eq!(image::load_from_memory(&bytes).unwrap().into_rgba8(), image);
 }
 
-pub fn save(win: &tao::window::Window, img: &RgbaImage) -> Result<bool> {
+pub fn save_path(
+    win: &tao::window::Window,
+    quick: bool,
+    dir: &mut Option<std::path::PathBuf>,
+) -> Result<Option<std::path::PathBuf>> {
+    if quick {
+        if dir.is_none() {
+            *dir = choose_folder();
+        }
+        return Ok(dir
+            .as_ref()
+            .map(|d| d.join(format!("RongPin-{}.png", crate::stamp()))));
+    }
     let Some(path) = rfd::FileDialog::new()
         .set_parent(win)
         .set_title("保存截图")
@@ -126,7 +127,7 @@ pub fn save(win: &tao::window::Window, img: &RgbaImage) -> Result<bool> {
         .set_file_name(format!("RongPin-{}.png", crate::stamp()))
         .save_file()
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let ext = path
         .extension()
@@ -137,15 +138,51 @@ pub fn save(win: &tao::window::Window, img: &RgbaImage) -> Result<bool> {
         matches!(ext.as_str(), "jpg" | "jpeg" | "png"),
         "请选择 PNG 或 JPG 后缀"
     );
-    if ext == "png" {
-        write_png(std::fs::File::create(path)?, img)?;
-    } else {
-        image::DynamicImage::ImageRgba8(img.clone())
-            .into_rgb8()
-            .save(path)?;
-    }
-    Ok(true)
+    Ok(Some(path))
 }
+
+pub fn encode(path: &std::path::Path, img: &RgbaImage, quick: bool) -> Result<()> {
+    use std::io::Write;
+    let file = if quick {
+        std::fs::File::create_new(path)?
+    } else {
+        std::fs::File::create(path)?
+    };
+    let mut out = std::io::BufWriter::new(file);
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        write_png(&mut out, img)?;
+    } else {
+        use image::buffer::ConvertBuffer;
+        let rgb: image::RgbImage = img.convert();
+        image::codecs::jpeg::JpegEncoder::new(&mut out).encode_image(&rgb)?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
+#[test]
+fn save_formats_and_collision() {
+    let src = RgbaImage::from_pixel(37, 19, image::Rgba([30, 60, 90, 255]));
+    for ext in ["png", "JPG"] {
+        let path = std::env::temp_dir().join(format!(
+            "RongPin-test-{}-{}.{ext}",
+            std::process::id(),
+            crate::stamp()
+        ));
+        encode(&path, &src, true).unwrap();
+        assert!(encode(&path, &src, true).is_err());
+        let img = image::open(&path).unwrap().into_rgba8();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(img.dimensions(), src.dimensions());
+        if ext == "png" {
+            assert_eq!(img, src);
+        }
+    }
+}
+
 pub fn open() -> Result<Option<Photo>> {
     let Some(path) = rfd::FileDialog::new()
         .set_title("打开图片")

@@ -1,3 +1,4 @@
+use crate::capture::Area;
 use crate::render::*;
 use rongpin_ocr::Line;
 type Char = (usize, usize);
@@ -70,6 +71,16 @@ impl Selection {
         });
         parts.join("\n")
     }
+    pub fn dirty_rows(&self, m: Map) -> (u32, u32) {
+        let mut rows = (u32::MAX, 0u32);
+        self.ranges(|line, _, _| {
+            rows.0 = rows.0.min((m.1 + line.y as f32 * m.2 - 2.) as u32);
+            rows.1 = rows
+                .1
+                .max((m.1 + (line.y + line.h) as f32 * m.2 + 2.) as u32);
+        });
+        rows
+    }
     pub fn draw(&self, c: &mut Canvas, m: Map) {
         self.ranges(|l, a, b| {
             c.fill(
@@ -92,4 +103,48 @@ fn reverse_and_extend() {
     s.start((0, 4), false, true);
     assert_eq!(s.text(), "Hello你好");
     assert!(s.hit(P(0., 0.), 1.).is_none());
+}
+
+// A cut through a line changes its text. Re-run detection in that case.
+pub fn cropped(lines: &[Line], area: Area) -> Option<Vec<Line>> {
+    let (x, y) = (u32::try_from(area.x).ok()?, u32::try_from(area.y).ok()?);
+    let mut out = Vec::new();
+    for line in lines {
+        let (right, bottom) = (line.x + line.w, line.y + line.h);
+        if right <= x || bottom <= y || line.x >= x + area.w || line.y >= y + area.h {
+            continue;
+        }
+        if line.x < x || line.y < y || right > x + area.w || bottom > y + area.h {
+            return None;
+        }
+        let mut line = line.clone();
+        line.x -= x;
+        line.y -= y;
+        for e in &mut line.edges {
+            *e -= x as f32;
+        }
+        out.push(line);
+    }
+    (!out.is_empty()).then_some(out)
+}
+#[test]
+fn crop_reuses_only_whole_lines() {
+    let lines = [Line {
+        text: "ok".into(),
+        x: 10,
+        y: 12,
+        w: 30,
+        h: 10,
+        edges: vec![10., 25., 40.],
+    }];
+    let r = Area {
+        x: 5,
+        y: 7,
+        w: 40,
+        h: 20,
+    };
+    let adjusted = cropped(&lines, r).unwrap();
+    assert_eq!((adjusted[0].x, adjusted[0].y), (5, 5));
+    assert_eq!(adjusted[0].edges, [5., 20., 35.]);
+    assert!(cropped(&lines, Area { w: 24, ..r }).is_none());
 }

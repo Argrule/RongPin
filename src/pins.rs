@@ -10,13 +10,21 @@ enum Drag {
     Text,
     Crop(P),
 }
+struct Snapshot {
+    src: Photo,
+    scale: f64,
+    text: Option<Vec<rongpin_ocr::Line>>,
+}
 pub struct Pin {
     pub view: View,
     pub src: Photo,
     opaque: bool,
+    frame: PinFrame,
+    pub release_at: Option<Instant>,
     pub serial: u64,
     lifetime: Arc<()>,
-    undo: Option<(Photo, f64)>,
+    undo: Option<Snapshot>,
+    boxes: Option<Vec<rongpin_ocr::Rect>>,
     pub through: bool,
     top: bool,
     thumbnail: bool,
@@ -53,6 +61,32 @@ impl App {
             Some(vec![]),
         )?;
         let pin = self.pins.values_mut().next().context("Missing pin")?;
+        pin.opacity = 128;
+        pin.draw()?;
+        ensure!(
+            (pin.view.native_window().alphaValue() - 128. / 255.).abs() < 0.01,
+            "Pin opacity not applied"
+        );
+        pin.opacity = 255;
+        pin.draw()?;
+        pin.selection.lines = vec![rongpin_ocr::Line {
+            text: "A".into(),
+            x: 1,
+            y: 1,
+            w: 10,
+            h: 10,
+            edges: vec![1., 11.],
+        }];
+        pin.transform("invert")?;
+        ensure!(
+            !pin.pending && pin.selection.lines.len() == 1,
+            "Lost OCR during inversion"
+        );
+        pin.transform("undo")?;
+        ensure!(
+            !pin.pending && pin.selection.lines.len() == 1,
+            "Lost OCR during undo"
+        );
         let start = pin.view.native_window().frame().origin;
         for key in [KeyCode::ArrowRight, KeyCode::ArrowUp] {
             pin.input(Input::Key(key, String::new()))?;
@@ -143,42 +177,51 @@ impl App {
     ) -> Result<()> {
         let (w, h) = src.dimensions();
         let view = View::new(target, true)?;
-        let m = view.win.primary_monitor().context("找不到显示器")?;
-        let mut scale = (m.size().width as f64 * 0.7 / w as f64)
-            .min(m.size().height as f64 * 0.7 / h as f64)
-            .min(1.);
-        if at.is_some() {
-            scale = 1.0;
-        }
+        let desktop = if at.is_some() {
+            self.desktop
+        } else {
+            #[cfg(target_os = "macos")]
+            let current = Desktop::current()?;
+            #[cfg(not(target_os = "macos"))]
+            let current = Desktop::at_cursor(&self.view.win)?;
+            current
+        };
+        let bounds = desktop.bounds;
+        let scale = if at.is_some() {
+            1.
+        } else {
+            (bounds.w as f64 * 0.7 / w as f64)
+                .min(bounds.h as f64 * 0.7 / h as f64)
+                .min(1.)
+        };
         let (width, height) = pin_size(w, h, scale);
         let offset = (self.pins.len() % 6) as i32 * 18;
-        let frame = Area {
-            x: at.map_or(
-                m.position().x + (m.size().width as i32 - width as i32) / 2 + offset,
-                |r| self.desktop.bounds.x + r.x,
-            ),
-            y: at.map_or(
-                m.position().y + (m.size().height as i32 - height as i32) / 2 + offset,
-                |r| self.desktop.bounds.y + r.y,
-            ),
-            w: width,
-            h: height,
+        let center = |screen: u32, size: u32| {
+            let available = screen.saturating_sub(size) as i32;
+            (available / 2 + offset).min(available)
         };
-        if at.is_some() {
-            view.place_on(self.desktop, frame);
-        } else {
-            view.place(frame);
-        }
+        view.place_on(
+            desktop,
+            Area {
+                x: bounds.x + at.map_or_else(|| center(bounds.w, width), |a| a.x),
+                y: bounds.y + at.map_or_else(|| center(bounds.h, height), |a| a.y),
+                w: width,
+                h: height,
+            },
+        );
 
         let id = view.win.id();
         let mut p = Pin {
             view,
             opaque: is_opaque(&src),
+            frame: PinFrame::default(),
+            release_at: None,
             src,
             serial: 0,
             select_all,
             lifetime: Arc::new(()),
             undo: None,
+            boxes: None,
             w,
             h,
             scale,
@@ -200,6 +243,7 @@ impl App {
             menu: None,
         };
         p.draw()?;
+        p.release_frame();
         p.view.show(true);
         self.pins.insert(id, p);
         if self.pins[&id].pending {
@@ -229,7 +273,7 @@ impl App {
             "close" | "destroy" => {
                 let p = self.pins.remove(&id).unwrap();
                 if cmd == "close" {
-                    self.last_closed = Some(p.src)
+                    self.history.recoverable(p.src)
                 }
             }
             "menu" => {
@@ -240,14 +284,7 @@ impl App {
                 let img = p.src.clone();
                 self.file(img)?
             }
-            "save" => {
-                media::save(&p.view.win, &p.src)?;
-            }
-            "quickSave" => {
-                if media::quick_save(&mut self.quick_dir, &p.src)? {
-                    p.note("已保存到快速保存目录")
-                }
-            }
+            "save" | "quickSave" => self.save_image(SaveSource::Pin(id), cmd == "quickSave")?,
             "copy" => {
                 media::copy(&p.src)?;
                 p.note("图片已复制")
@@ -273,12 +310,12 @@ impl App {
                 p.opacity = 255;
                 p.scale = 1.;
                 p.resize();
-                p.draw()?;
+                p.view.win.request_redraw();
             }
             "thumb" => {
                 p.thumbnail = !p.thumbnail;
                 p.resize();
-                p.draw()?;
+                p.view.win.request_redraw();
             }
             "startCrop" => {
                 p.crop = true;
@@ -288,16 +325,20 @@ impl App {
             "replace" | "rotateRight" | "rotateLeft" | "flipX" | "flipY" | "gray" | "invert"
             | "crop" | "undo" => {
                 p.transform(cmd)?;
-                p.selection = Selection::default();
-                p.pending = true;
+                p.selection.range = None;
+                p.boxes = None;
+                p.lifetime = Arc::new(());
+                p.serial = 0;
                 p.select_all = false;
                 p.copy_pending = false;
                 p.deferred = None;
                 p.crop = false;
                 p.drag = None;
                 p.tip = None;
-                p.draw()?;
-                self.recognize(id)?;
+                p.view.win.request_redraw();
+                if p.pending {
+                    self.recognize(id)?;
+                }
             }
             "rescue" => p.rescue(target),
             _ => {}
@@ -313,9 +354,24 @@ impl Pin {
         ));
         self.view.win.request_redraw()
     }
+    fn known_blank(&self, at: P) -> bool {
+        let tol = 1. / self.map().2;
+        self.boxes.as_ref().is_some_and(|boxes| {
+            !boxes.iter().any(|r| {
+                R(r.x as f32, r.y as f32, r.w as f32, r.h as f32)
+                    .pad(tol)
+                    .has(at)
+            })
+        })
+    }
+    pub fn detected(&mut self, boxes: Vec<rongpin_ocr::Rect>) -> bool {
+        self.boxes = Some(boxes);
+        self.deferred.is_some_and(|p| self.known_blank(p))
+    }
     pub fn recognized(&mut self, result: Result<Vec<rongpin_ocr::Line>>) -> Result<bool> {
         self.pending = false;
-        self.tip = None;
+        self.boxes = None;
+        let redraw = self.tip.take().is_some() || self.select_all || self.deferred.is_some();
         match result {
             Ok(lines) => self.selection.lines = lines,
             Err(e) => {
@@ -335,7 +391,9 @@ impl Pin {
         if self.copy_pending {
             self.copy_text()?;
         }
-        self.view.win.request_redraw();
+        if redraw {
+            self.view.win.request_redraw();
+        }
         Ok(false)
     }
     fn all(&mut self) {
@@ -424,19 +482,30 @@ impl Pin {
     }
     pub fn draw(&mut self) -> Result<()> {
         let (w, h) = self.dims();
-        let mut c = Canvas::new(w, h)?;
         let m = self.map();
-        c.pin_image(&self.src, m, self.opaque);
-        c.frame(c.bounds().pad(-0.5), 0x8992a1, 1., false);
+        let region = self.region();
         let ptr = &self.view.pointer;
-        self.selection.draw(&mut c, m);
-        if let Some(r) = self.region() {
+        let dirty = if region.is_some()
+            || ptr.alt()
+            || self.tip.is_some()
+            || self.pending && self.select_all
+        {
+            (0, h)
+        } else {
+            self.selection.dirty_rows(m)
+        };
+        self.release_at = Some(Instant::now() + Duration::from_millis(650));
+        let c = self
+            .frame
+            .prepare(&self.src, m, self.opaque, (w, h), dirty)?;
+        self.selection.draw(c, m);
+        if let Some(r) = region {
             let r = m.r(r);
             c.shade(r);
             c.frame(r, HOT, 2., false)
         } else if ptr.alt() && self.drag.is_none() {
             loupe(
-                &mut c,
+                c,
                 &self.src,
                 m,
                 ptr.pos,
@@ -448,23 +517,39 @@ impl Pin {
         } else if self.pending && self.select_all {
             c.badge(P(w as f32 / 2., 7.), "正在识别文字", 14.)
         }
-        self.view.paint(&c, self.opacity, self.through)
+        let result = self.view.paint(c, self.opacity, self.through);
+        if u64::from(w) * u64::from(h) > 8 * 1024 * 1024 {
+            self.release_frame();
+        }
+        result
+    }
+    pub fn release_frame(&mut self) {
+        self.release_at = None;
+        self.frame = PinFrame::default();
+        self.view.release_bitmap();
     }
     fn menu(&mut self) -> Result<()> {
+        use crate::keys::shortcut;
         let menu = Menu::new();
-        let item = |id: &str, title: &str| {
-            #[cfg(target_os = "macos")]
-            let title = title.replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl+", "⌘");
-            MenuItem::with_id(format!("pin:{id}"), title, true, None)
-        };
+        let item =
+            |id: &str, title: &str| MenuItem::with_id(format!("pin:{id}"), title, true, None);
         if self.selection.range.is_some() {
-            menu.append(&item("copyText", "复制选中文字    Ctrl+C"))?
+            menu.append(&item(
+                "copyText",
+                shortcut("复制选中文字    Ctrl+C", "复制选中文字    ⌘C"),
+            ))?
         }
         for (id, label) in [
-            ("copy", "复制图片    Ctrl+Shift+C"),
-            ("all", "全选文字    Ctrl+A"),
-            ("save", "另存为…    Ctrl+S"),
-            ("quickSave", "快速保存    Ctrl+Shift+S"),
+            (
+                "copy",
+                shortcut("复制图片    Ctrl+Shift+C", "复制图片    ⇧⌘C"),
+            ),
+            ("all", shortcut("全选文字    Ctrl+A", "全选文字    ⌘A")),
+            ("save", shortcut("另存为…    Ctrl+S", "另存为…    ⌘S")),
+            (
+                "quickSave",
+                shortcut("快速保存    Ctrl+Shift+S", "快速保存    ⇧⌘S"),
+            ),
         ] {
             menu.append(&item(id, label))?
         }
@@ -479,8 +564,8 @@ impl Pin {
             ("flipY", "垂直翻转    4"),
             ("gray", "灰度    5"),
             ("invert", "反色    6"),
-            ("replace", "替换    Ctrl+V"),
-            ("undo", "撤销    Ctrl+Z"),
+            ("replace", shortcut("替换    Ctrl+V", "替换    ⌘V")),
+            ("undo", shortcut("撤销    Ctrl+Z", "撤销    ⌘Z")),
         ] {
             sub.append(&item(id, label))?
         }
@@ -497,14 +582,7 @@ impl Pin {
             ),
             ("top", if self.top { "取消置顶" } else { "置顶" }),
             ("through", "鼠标穿透"),
-            (
-                "close",
-                if cfg!(target_os = "macos") {
-                    "关闭    ⌘W"
-                } else {
-                    "关闭    Esc"
-                },
-            ),
+            ("close", shortcut("关闭    Esc", "关闭    ⌘W")),
         ] {
             menu.append(&item(id, label))?
         }
@@ -541,7 +619,7 @@ impl Pin {
                         self.drag = Some(Drag::Text)
                     }
                 } else if dbl {
-                    if self.pending {
+                    if self.pending && !self.known_blank(at) {
                         self.deferred = Some(at);
                         self.note("正在确认文字区域")
                     } else {
@@ -566,7 +644,13 @@ impl Pin {
                         self.drag = None;
                         let _ = self.view.win.drag_window();
                     }
-                    Some(Drag::Text) => self.selection.extend(at),
+                    Some(Drag::Text) => {
+                        let old = self.selection.range;
+                        self.selection.extend(at);
+                        if self.selection.range == old {
+                            return Ok("");
+                        }
+                    }
                     Some(Drag::Crop(_)) => {}
                     _ if !alt => return Ok(""),
                     _ => {}
@@ -657,14 +741,22 @@ impl Pin {
         Ok(cmd)
     }
     pub(super) fn transform(&mut self, cmd: &str) -> Result<()> {
-        let previous = (self.src.clone(), self.scale);
+        let previous = Snapshot {
+            src: self.src.clone(),
+            scale: self.scale,
+            text: (!self.pending && !self.selection.lines.is_empty())
+                .then(|| self.selection.lines.clone()),
+        };
+        let mut reused = None;
         if cmd == "undo" {
-            let (photo, scale) = self.undo.take().context("没有可撤销的图像操作")?;
-            self.src = photo;
-            self.scale = scale;
+            let saved = self.undo.take().context("没有可撤销的图像操作")?;
+            self.src = saved.src;
+            self.scale = saved.scale;
+            reused = saved.text;
         } else if cmd == "crop" {
             let area = self.region().context("请选择裁剪区域")?.area();
             self.src = media::crop(&self.src, area)?;
+            reused = selection::cropped(&self.selection.lines, area);
         } else {
             let img = &*self.src;
             let next = match cmd {
@@ -691,7 +783,13 @@ impl Pin {
             }
             self.src = Arc::new(next);
         }
+        if matches!(cmd, "gray" | "invert") && previous.text.is_some() {
+            reused = Some(std::mem::take(&mut self.selection.lines));
+        }
+        self.pending = reused.is_none();
+        self.selection.lines = reused.unwrap_or_default();
         self.undo = Some(previous);
+        self.release_frame();
         self.opaque = is_opaque(&self.src);
         (self.w, self.h) = self.src.dimensions();
         #[cfg(target_os = "macos")]

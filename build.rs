@@ -26,6 +26,7 @@ fn main() {
             runtime.display()
         );
     }
+    #[cfg(target_os = "macos")]
     if os == "macos" {
         println!("cargo:rerun-if-changed=src/mac_native.m");
         println!("cargo:rerun-if-changed=src/mac_ime.m");
@@ -46,14 +47,14 @@ fn main() {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
-    if os != "windows" {
-        return;
+    #[cfg(windows)]
+    if os == "windows" {
+        println!("cargo:rerun-if-changed=assets/rongpin.ico");
+        tauri_winres::WindowsResource::new()
+            .set_icon("assets/rongpin.ico")
+            .set("ProductName", "RongPin")
+            .set("FileDescription", "RongPin 屏幕截图与文字识别")
+            .compile()
+            .expect("Windows resources");
     }
-    println!("cargo:rerun-if-changed=assets/rongpin.ico");
-    tauri_winres::WindowsResource::new()
-        .set_icon("assets/rongpin.ico")
-        .set("ProductName", "RongPin")
-        .set("FileDescription", "RongPin 屏幕截图与文字识别")
-        .compile()
-        .expect("Windows resources");
 }

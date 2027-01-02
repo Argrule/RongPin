@@ -1,11 +1,9 @@
-#[cfg(windows)]
-use anyhow::bail;
 use anyhow::{ensure, Result};
 use image::RgbaImage;
 #[cfg(windows)]
 use windows::Win32::{
     Foundation::{HWND, LPARAM, RECT},
-    Graphics::{Dwm::*, Gdi::*},
+    Graphics::Dwm::*,
     UI::WindowsAndMessaging::*,
 };
 
@@ -33,6 +31,41 @@ impl Desktop {
     pub fn current() -> Result<Self> {
         Ok(Self {
             bounds: desktop_bounds(),
+        })
+    }
+
+    pub fn at_cursor(win: &tao::window::Window) -> Result<Self> {
+        use anyhow::Context;
+        let pos = win.cursor_position().ok();
+        let monitor = win
+            .available_monitors()
+            .find(|m| {
+                let p = m.position();
+                let size = m.size();
+                pos.is_some_and(|cursor| {
+                    contains(
+                        Area {
+                            x: p.x,
+                            y: p.y,
+                            w: size.width,
+                            h: size.height,
+                        },
+                        cursor.x,
+                        cursor.y,
+                    )
+                })
+            })
+            .or_else(|| win.primary_monitor())
+            .context("未找到显示器")?;
+        let p = monitor.position();
+        let size = monitor.size();
+        Ok(Self {
+            bounds: Area {
+                x: p.x,
+                y: p.y,
+                w: size.width,
+                h: size.height,
+            },
         })
     }
 
@@ -93,68 +126,29 @@ pub fn windows_on_screen() -> Vec<Area> {
 
 #[cfg(windows)]
 fn grab(area: Area) -> Result<RgbaImage> {
-    let Area { x, y, w, h } = area;
+    use crate::platform::Bitmap;
+    use std::cell::RefCell;
+    use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
     ensure!(
-        w > 0 && h > 0 && w as u64 * h as u64 <= 100_000_000,
+        area.w > 0 && area.h > 0 && area.w as u64 * area.h as u64 <= 100_000_000,
         "选区尺寸超出范围"
     );
-    let mut img = RgbaImage::new(w, h);
-    unsafe {
-        let screen = GetDC(None);
-        ensure!(!screen.is_invalid(), "无法访问桌面");
-        let mem = CreateCompatibleDC(Some(screen));
-        let bmp = CreateCompatibleBitmap(screen, w as i32, h as i32);
-        if mem.is_invalid() || bmp.is_invalid() {
-            let _ = DeleteDC(mem);
-            let _ = DeleteObject(bmp.into());
-            ReleaseDC(None, screen);
-            bail!("无法创建截图缓冲区");
+    // Each recording worker owns its DIB and DC. A one-shot worker exits
+    // immediately after capture, releasing the bitmap as well.
+    thread_local! {static BUFFER: RefCell<Option<Bitmap>>=const {RefCell::new(None)};}
+    BUFFER.with_borrow_mut(|slot| {
+        let size = (area.w as i32, area.h as i32);
+        if slot.as_ref().map(Bitmap::size) != Some(size) {
+            *slot = Some(Bitmap::new(size.0, size.1)?);
         }
-        let old = SelectObject(mem, bmp.into());
-        let result = BitBlt(
-            mem,
-            0,
-            0,
-            w as i32,
-            h as i32,
-            Some(screen),
-            x,
-            y,
-            SRCCOPY | CAPTUREBLT,
-        );
-        SelectObject(mem, old);
-        let mut info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w as i32,
-                biHeight: -(h as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let lines = GetDIBits(
-            mem,
-            bmp,
-            0,
-            h,
-            Some(img.as_mut_ptr().cast()),
-            &mut info,
-            DIB_RGB_COLORS,
-        );
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
-        result?;
-        ensure!(lines == h as i32, "屏幕图像读取不完整");
-    }
-    for px in img.chunks_exact_mut(4) {
-        px.swap(0, 2);
-        px[3] = 255;
-    }
-    Ok(img)
+        let bitmap = slot.as_mut().unwrap();
+        let screen = unsafe { GetDC(None) };
+        ensure!(!screen.is_invalid(), "无法访问桌面");
+        let copied = bitmap.capture_from(screen, area.x, area.y);
+        unsafe { ReleaseDC(None, screen) };
+        copied?;
+        bitmap.rgba()
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -212,4 +206,23 @@ fn grab(area: Area) -> Result<RgbaImage> {
         image::imageops::replace(&mut output, &buf, (x - area.x) as i64, (y - area.y) as i64);
     }
     Ok(output)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn contains(a: Area, x: f64, y: f64) -> bool {
+    x >= a.x as f64 && y >= a.y as f64 && x < a.x as f64 + a.w as f64 && y < a.y as f64 + a.h as f64
+}
+
+#[test]
+fn secondary_monitor_edges() {
+    let a = Area {
+        x: -2560,
+        y: -450,
+        w: 2560,
+        h: 1440,
+    };
+    assert!(contains(a, -2560., -450.));
+    assert!(contains(a, -0.1, 989.9));
+    assert!(!contains(a, 0., 0.));
+    assert!(!contains(a, -123., 990.));
 }

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod capture;
+mod history;
 mod keys;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -52,15 +53,19 @@ use windows::{
         UI::WindowsAndMessaging::*,
     },
 };
+enum SaveSource {
+    Editor(Photo, Option<Area>),
+    Pin(WindowId),
+}
+
 enum Msg {
+    ImageSaved(Result<()>),
     Command(String),
     Hotkey(u32),
+    Detected(WindowId, u64, Vec<rongpin_ocr::Rect>),
     Recognized(WindowId, u64, Result<Vec<rongpin_ocr::Line>>),
-    Timeout(u64),
-    RetryKeys,
     Shot(String, Result<(Photo, Vec<Area>)>),
     Done(Result<session::Output>),
-    #[cfg(target_os = "macos")]
     Saved(Result<bool>),
     Progress(String),
 }
@@ -76,10 +81,13 @@ fn action(name: &str) -> Msg {
     Msg::Command(name.to_owned())
 }
 
-fn icon() -> image::RgbaImage {
-    image::load_from_memory(include_bytes!("../assets/rongpin.ico"))
-        .unwrap()
-        .into_rgba8()
+fn icon() -> &'static image::RgbaImage {
+    static ICON: std::sync::OnceLock<image::RgbaImage> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        image::load_from_memory(include_bytes!("../assets/rongpin.ico"))
+            .unwrap()
+            .into_rgba8()
+    })
 }
 
 #[cfg(windows)]
@@ -118,13 +126,16 @@ struct App {
     tray: tray::Tray,
     worker: mpsc::Sender<ocr::Job>,
     serial: u64,
-    history: Vec<Photo>,
+    history: history::History,
+    config: PathBuf,
 
     last_area: Option<Area>,
-    last_closed: Option<Photo>,
     quick_dir: Option<PathBuf>,
+    writing: Option<(SaveSource, bool)>,
+    quit_requested: bool,
     recent_index: Option<usize>,
-    timeout: u64,
+    dismiss: Option<Instant>,
+    retry: Option<Instant>,
     mode: &'static str,
 
     stop: Option<mpsc::Sender<bool>>,
@@ -132,14 +143,8 @@ struct App {
 }
 
 impl App {
-    fn retry_later(&self) {
-        let proxy = self.proxy.clone();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_secs(5));
-            let _ = proxy.send_event(Msg::RetryKeys);
-        });
-    }
     fn hide(&mut self) {
+        self.dismiss = None;
         self.editor = None;
         self.mode = "idle";
         self.recent_index = None;
@@ -164,13 +169,7 @@ impl App {
         });
         self.draw()?;
         self.view.show(bind);
-        self.timeout += 1;
-        let seq = self.timeout;
-        let proxy = self.proxy.clone();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_secs(if bind { 30 } else { 4 }));
-            let _ = proxy.send_event(Msg::Timeout(seq));
-        });
+        self.dismiss = Some(Instant::now() + Duration::from_secs(if bind { 30 } else { 4 }));
         Ok(())
     }
     fn notice(&mut self, target: &Target, text: &str) {
@@ -258,12 +257,19 @@ impl App {
         };
         self.view.paint(&c, 255, false)
     }
+    fn capture_desktop(&self) -> Result<Desktop> {
+        #[cfg(not(target_os = "macos"))]
+        if self.tray.single_screen() {
+            return Desktop::at_cursor(&self.view.win);
+        }
+        Desktop::current()
+    }
     fn start(&mut self, kind: String, delay: Duration) -> Result<()> {
         #[cfg(target_os = "macos")]
         if !mac::authorize() {
             return Ok(());
         }
-        let desktop = Desktop::current()?;
+        let desktop = self.capture_desktop()?;
         self.desktop = desktop;
         self.mode = "loading";
         let proxy = self.proxy.clone();
@@ -283,7 +289,7 @@ impl App {
     }
     fn editor(&mut self, img: Photo, windows: Vec<Area>, kind: String) -> Result<()> {
         if self.mode == "idle" {
-            self.desktop = Desktop::current()?
+            self.desktop = self.capture_desktop()?
         }
         if self.mode == "session" {
             self.view.conceal()
@@ -500,9 +506,9 @@ impl App {
                 None if prev => 0,
                 Some(n) if prev => n + 1,
                 Some(n) if n > 0 => n - 1,
-                _ => self.history.len(),
+                _ => self.history.photos.len(),
             };
-            if let Some(src) = self.history.get(i).cloned() {
+            if let Some(src) = self.history.photos.get(i).cloned() {
                 self.recent_index = Some(i);
                 self.file(src)?;
             } else if let Some(e) = &mut self.editor {
@@ -531,15 +537,8 @@ impl App {
                 }
             }
             "copy" => media::copy(&src)?,
-            "quickSave" => {
-                if !media::quick_save(&mut self.quick_dir, &src)? {
-                    return Ok(());
-                }
-            }
-            "save" => {
-                if !media::save(&self.view.win, &src)? {
-                    return Ok(());
-                }
+            "save" | "quickSave" => {
+                return self.save_image(SaveSource::Editor(src, at), cmd == "quickSave");
             }
             _ => return Ok(()),
         }
@@ -547,36 +546,50 @@ impl App {
         if at.is_some() {
             self.last_area = at
         }
-        if cmd == "quickSave" {
-            self.notice(target, "已保存到快速保存目录");
-        }
-        self.history.retain(|s| s != &src);
-        self.history.insert(0, src);
-        self.history.truncate(5);
-        while self.history.len() > 1
-            && self.history.iter().map(|s| s.len()).sum::<usize>() > 75_000_000
-        {
-            self.history.pop();
-        }
-        self.tray.history(&self.history)?;
+        self.history.remember(src);
+        self.tray.history(&self.history.photos)?;
         Ok(())
     }
-    fn handle(&mut self, msg: Msg, target: &Target, flow: &mut ControlFlow) -> Result<()> {
+    // Keep the file chooser on the UI thread. Limit concurrent full-resolution
+    // encodes to one, and retain the editable draft until the write succeeds.
+    fn save_image(&mut self, source: SaveSource, quick: bool) -> Result<()> {
+        ensure!(self.writing.is_none(), "正在保存上一张图片");
+        let (win, img) = match &source {
+            SaveSource::Editor(img, _) => (&self.view.win, img),
+            SaveSource::Pin(id) => {
+                let p = self.pins.get(id).context("贴图已关闭")?;
+                (&p.view.win, &p.src)
+            }
+        };
+        let Some(path) = media::save_path(win, quick, &mut self.quick_dir)? else {
+            self.quit_requested = false;
+            return Ok(());
+        };
+        let img = img.clone();
+        let proxy = self.proxy.clone();
+        thread::Builder::new()
+            .name("image-save".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(|| media::encode(&path, &img, quick))
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("图片编码失败")));
+                let _ = proxy.send_event(Msg::ImageSaved(result));
+            })?;
+        if matches!(&source, SaveSource::Editor(..)) {
+            self.mode = "exporting";
+            self.view.conceal();
+        }
+        self.writing = Some((source, quick));
+        Ok(())
+    }
+    fn handle(&mut self, msg: Msg, target: &Target) -> Result<()> {
         let via_hotkey = matches!(&msg, Msg::Hotkey(_));
         let name = match msg {
             Msg::Command(cmd) => cmd,
-            Msg::RetryKeys => {
-                if self.keys.retry() {
-                    self.tray.refresh(&self.keys);
-                }
-                if self.keys.has_conflict() {
-                    self.retry_later();
-                }
-                return Ok(());
-            }
-            Msg::Timeout(seq) => {
-                if seq == self.timeout && matches!(self.mode, "bind" | "notice") {
-                    self.hide();
+            Msg::Detected(id, serial, boxes) => {
+                if let Some(pin) = self.pins.get_mut(&id).filter(|p| p.serial == serial) {
+                    if pin.detected(boxes) {
+                        self.pins.remove(&id);
+                    }
                 }
                 return Ok(());
             }
@@ -611,12 +624,55 @@ impl App {
                 }
                 return Ok(());
             }
-            #[cfg(target_os = "macos")]
+            Msg::ImageSaved(result) => {
+                if result.is_err() {
+                    self.quit_requested = false;
+                }
+                match self.writing.take() {
+                    Some((SaveSource::Editor(src, at), quick)) => {
+                        if let Err(err) = result {
+                            self.mode = "editor";
+                            self.view.cover(self.desktop);
+                            self.draw()?;
+                            self.view.show(true);
+                            return Err(err);
+                        }
+                        self.hide();
+                        if at.is_some() {
+                            self.last_area = at;
+                        }
+                        self.history.remember(src);
+                        self.tray.history(&self.history.photos)?;
+                        if quick && !self.quit_requested {
+                            self.notice(target, "已保存到快速保存目录");
+                        }
+                    }
+                    Some((SaveSource::Pin(id), _)) => {
+                        if let Some(p) = self.pins.get_mut(&id) {
+                            match result {
+                                Ok(()) => p.note("图片已保存"),
+                                Err(e) => p.note(&format!("保存失败 · {e:#}")),
+                            }
+                        } else if let Err(e) = result {
+                            rfd::MessageDialog::new()
+                                .set_title("图片保存失败")
+                                .set_description(format!("{e:#}"))
+                                .show();
+                        }
+                    }
+                    None => {}
+                }
+                return Ok(());
+            }
             Msg::Saved(result) => {
                 self.mode = "idle";
+                let saved = result?;
+                if self.quit_requested {
+                    return Ok(());
+                }
                 self.notice(
                     target,
-                    if result? {
+                    if saved {
                         "录制已保存"
                     } else {
                         "已取消保存"
@@ -628,7 +684,12 @@ impl App {
                 self.stop = None;
                 match result? {
                     session::Output::Cancelled => self.hide(),
-                    session::Output::Image(img) => self.file(Arc::new(img))?,
+                    session::Output::Image(img) => {
+                        self.file(Arc::new(img))?;
+                        if self.quit_requested {
+                            self.output(target, "save")?;
+                        }
+                    }
                     session::Output::File(path) => {
                         self.hide();
                         let ext = path.extension().unwrap().to_string_lossy();
@@ -645,21 +706,21 @@ impl App {
                                 .add_filter(ext.to_uppercase(), &[&*ext])
                                 .set_file_name(name)
                                 .save_file();
-                            let saved = session::save_recording(&path, dest.as_deref())?;
-                            self.notice(
-                                target,
-                                if saved {
-                                    "录制已保存"
-                                } else {
-                                    "已取消保存"
-                                },
-                            );
+                            self.mode = "saving";
+                            let proxy = self.proxy.clone();
+                            thread::spawn(move || {
+                                let saved = session::save_recording(&path, dest.as_deref());
+                                let _ = proxy.send_event(Msg::Saved(saved));
+                            });
                         }
                     }
                 }
                 return Ok(());
             }
         };
+        if self.quit_requested {
+            return Ok(());
+        }
         let cmd = name.as_str();
         if let Some(cmd) = cmd.strip_prefix("pin:") {
             if let Some(id) = self.menu_pin.take() {
@@ -698,12 +759,29 @@ impl App {
                 true,
             );
         }
+        if let Some(limit) = index("keep").filter(|n| history::LIMITS.contains(n)) {
+            self.tray.set_limit(self.history.limit);
+            fs::write(self.config.join("history-limit"), limit.to_string())?;
+            self.history.resize(limit);
+            self.tray.set_limit(limit);
+            self.tray.history(&self.history.photos)?;
+            return Ok(());
+        }
+        #[cfg(not(target_os = "macos"))]
+        if cmd == "singleScreen" {
+            fs::write(
+                self.config.join("single-screen"),
+                self.tray.single_screen().to_string(),
+            )?;
+            self.last_area = None;
+            return Ok(());
+        }
         if let Some(i) = index("delay") {
             self.tray.set_delay(i);
             return Ok(());
         }
         if let Some(i) = index("recent") {
-            if let Some(src) = self.history.get(i) {
+            if let Some(src) = self.history.photos.get(i) {
                 self.recent_index = Some(i);
                 self.file(src.clone())?
             }
@@ -713,17 +791,16 @@ impl App {
             "quit" => {
                 #[cfg(target_os = "macos")]
                 ui_trace("Quit event received");
+                self.quit_requested = true;
                 if self.mode == "session" {
                     self.stop(true);
-                } else {
-                    *flow = ControlFlow::Exit;
                 }
             }
             "togglePins" => self.toggle_pins(),
             "recover" => {
-                if let Some(src) = self.last_closed.clone() {
+                if let Some(src) = self.history.closed.clone() {
                     self.pin(target, src, None, false)?;
-                    self.last_closed = None;
+                    self.history.closed = None;
                 }
             }
             "unlock" => {
@@ -748,13 +825,12 @@ impl App {
             }
             "closePins" => {
                 self.pins.clear();
-                self.last_closed = None;
+                self.history.closed = None;
             }
             "clear" => {
                 self.history.clear();
-                self.last_closed = None;
                 self.last_area = None;
-                self.tray.history(&self.history)?;
+                self.tray.history(&self.history.photos)?;
             }
             "capture" | "quickCopy" | "full" | "ocr" | "scroll" | "record" => {
                 // Only the tray needs time to dismiss its menu before grabbing.
@@ -875,12 +951,7 @@ impl App {
         }
         Ok(())
     }
-    fn event(
-        &mut self,
-        event: Event<'_, Msg>,
-        target: &Target,
-        flow: &mut ControlFlow,
-    ) -> Result<()> {
+    fn event(&mut self, event: Event<'_, Msg>, target: &Target) -> Result<()> {
         match event {
             #[cfg(target_os = "macos")]
             Event::MainEventsCleared => {
@@ -888,7 +959,7 @@ impl App {
                     e.end_input_batch();
                 }
             }
-            Event::UserEvent(msg) => self.handle(msg, target, flow)?,
+            Event::UserEvent(msg) => self.handle(msg, target)?,
             Event::WindowEvent {
                 window_id, event, ..
             } => self.input(window_id, event, target)?,
@@ -907,9 +978,35 @@ impl App {
         if matches!(flow, ControlFlow::ExitWithCode(_)) {
             return;
         }
+        if ready_to_exit(self.quit_requested, self.mode, self.writing.is_some()) {
+            *flow = ControlFlow::Exit;
+            return;
+        }
         let now = Instant::now();
-        let mut next = None;
+        if self.dismiss.is_some_and(|at| at <= now) {
+            self.dismiss = None;
+            if matches!(self.mode, "notice" | "bind") {
+                self.hide();
+            }
+        }
+        if self.retry.is_some_and(|at| at <= now) {
+            if self.keys.retry() {
+                self.tray.refresh(&self.keys);
+            }
+            self.retry = self
+                .keys
+                .has_conflict()
+                .then(|| now + Duration::from_secs(5));
+        }
+        let mut next = self.dismiss.into_iter().chain(self.retry).min();
         for p in self.pins.values_mut() {
+            if let Some(t) = p.release_at {
+                if now >= t {
+                    p.release_frame();
+                } else if next.is_none_or(|n| t < n) {
+                    next = Some(t);
+                }
+            }
             if let Some((t, _)) = p.tip {
                 if t <= now {
                     p.tip = None;
@@ -922,6 +1019,20 @@ impl App {
         *flow = next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
     }
 }
+fn ready_to_exit(requested: bool, mode: &str, writing: bool) -> bool {
+    requested && !writing && !matches!(mode, "session" | "saving" | "exporting")
+}
+
+#[test]
+fn exit_waits_for_outputs() {
+    for mode in ["session", "saving", "exporting"] {
+        assert!(!ready_to_exit(true, mode, false));
+    }
+    assert!(!ready_to_exit(true, "idle", true));
+    assert!(!ready_to_exit(false, "idle", false));
+    assert!(ready_to_exit(true, "idle", false));
+}
+
 fn pin_size(w: u32, h: u32, s: f64) -> (u32, u32) {
     (
         ((w as f64 * s) as u32).max(64),
@@ -939,7 +1050,12 @@ fn new_app(target: &Target, proxy: Proxy) -> Result<App> {
     fs::create_dir_all(&dir)?;
     #[cfg(target_os = "macos")]
     ui_trace("Registering shortcuts");
-    let keys = keys::Keys::new(dir)?;
+    let limit = fs::read_to_string(dir.join("history-limit"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .filter(|n| history::LIMITS.contains(n))
+        .unwrap_or(5);
+    let keys = keys::Keys::new(dir.clone())?;
     let p = proxy.clone();
     GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
         if e.state == HotKeyState::Pressed {
@@ -957,15 +1073,20 @@ fn new_app(target: &Target, proxy: Proxy) -> Result<App> {
         tray: tray::Tray::new(&proxy, &keys)?,
         worker: ocr::worker(proxy.clone()),
         serial: 0,
-        history: vec![],
+        history: history::History::new(limit),
+        config: dir,
         editor: None,
         panel: String::new(),
         binding: 0,
         last_area: None,
-        last_closed: None,
         quick_dir: None,
+        writing: None,
+        quit_requested: false,
         recent_index: None,
-        timeout: 0,
+        dismiss: None,
+        retry: keys
+            .has_conflict()
+            .then(|| Instant::now() + Duration::from_secs(5)),
         keys,
         pins: HashMap::new(),
         menu_pin: None,
@@ -975,9 +1096,11 @@ fn new_app(target: &Target, proxy: Proxy) -> Result<App> {
         stop: None,
         desktop: Desktop::current()?,
     };
-    if app.keys.has_conflict() {
-        app.retry_later()
-    }
+    app.tray.set_limit(limit);
+    #[cfg(not(target_os = "macos"))]
+    app.tray.set_single_screen(
+        fs::read_to_string(app.config.join("single-screen")).is_ok_and(|s| s.trim() == "true"),
+    );
     #[cfg(feature = "pin-demo")]
     let app = {
         let mut app = app;
@@ -1105,7 +1228,8 @@ fn run() -> Result<()> {
             }
             ui_trace("Quit command sent");
         }
-        if let Err(e) = app.event(event, target, flow) {
+        if let Err(e) = app.event(event, target) {
+            app.quit_requested = false;
             #[cfg(target_os = "macos")]
             if checking_macos_ui() {
                 eprintln!("::error::{e:#}");

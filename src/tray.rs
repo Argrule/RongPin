@@ -23,6 +23,9 @@ pub struct Tray {
     times: Vec<CheckMenuItem>,
     pub delay: u64,
     recent: Submenu,
+    limits: Vec<CheckMenuItem>,
+    #[cfg(not(target_os = "macos"))]
+    single: CheckMenuItem,
 }
 impl Tray {
     pub fn new(proxy: &Proxy, keys: &Keys) -> Result<Self> {
@@ -64,6 +67,19 @@ impl Tray {
             menu.append(&MenuItem::with_id(name, title, true, None))?;
         }
         menu.append(&recent)?;
+        let capacity = Submenu::new("历史记录容量", true);
+        let mut limits = Vec::new();
+        for n in crate::history::LIMITS {
+            let label = if n == 0 {
+                "关闭记录".to_string()
+            } else {
+                format!("最多 {n} 张")
+            };
+            let item = CheckMenuItem::with_id(format!("keep{n}"), label, true, false, None);
+            capacity.append(&item)?;
+            limits.push(item);
+        }
+        menu.append(&capacity)?;
         for (id, title) in [
             ("recover", "恢复最近关闭的贴图"),
             ("unlock", "取消所有鼠标穿透"),
@@ -76,6 +92,11 @@ impl Tray {
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&shortcuts)?;
         menu.append(&delays)?;
+        #[cfg(not(target_os = "macos"))]
+        let single =
+            CheckMenuItem::with_id("singleScreen", "仅截取鼠标所在屏幕", true, false, None);
+        #[cfg(not(target_os = "macos"))]
+        menu.append(&single)?;
         let quit = MenuItem::with_id("quit", "退出 RongPin", true, None);
         #[cfg(target_os = "macos")]
         let app_menu = {
@@ -118,7 +139,7 @@ impl Tray {
         let img = crate::icon();
         let (w, h) = img.dimensions();
         let builder = TrayIconBuilder::new()
-            .with_icon(tray_icon::Icon::from_rgba(img.into_raw(), w, h)?)
+            .with_icon(tray_icon::Icon::from_rgba(img.to_vec(), w, h)?)
             .with_menu(Box::new(menu))
             .with_tooltip("RongPin · 左键截图，中键贴图，右键设置")
             .with_menu_on_left_click(false);
@@ -131,6 +152,9 @@ impl Tray {
             times,
             delay: 0,
             recent,
+            limits,
+            #[cfg(not(target_os = "macos"))]
+            single,
         };
         tray.refresh(keys);
         Ok(tray)
@@ -192,6 +216,19 @@ impl Tray {
             let text = format!("{}    {}", label, keys.label(i));
             self.actions[i].set_text(&text);
             self.keys[i].set_text(&text);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub fn single_screen(&self) -> bool {
+        self.single.is_checked()
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub fn set_single_screen(&self, single: bool) {
+        self.single.set_checked(single)
+    }
+    pub fn set_limit(&self, limit: usize) {
+        for (item, n) in self.limits.iter().zip(crate::history::LIMITS) {
+            item.set_checked(n == limit);
         }
     }
     pub fn set_delay(&mut self, index: usize) {
