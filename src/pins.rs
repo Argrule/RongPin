@@ -36,6 +36,46 @@ pub struct Pin {
     menu: Option<Menu>,
 }
 impl App {
+    #[cfg(target_os = "macos")]
+    pub(super) fn check_pin(&mut self, target: &Target) -> Result<()> {
+        let screen = self.desktop.bounds;
+        let area = Area {
+            x: 24,
+            y: (screen.h / 2) as i32,
+            w: screen.w - 48,
+            h: 96,
+        };
+        self.place_pin(
+            target,
+            Arc::new(image::RgbaImage::new(area.w, area.h)),
+            Some(area),
+            false,
+            Some(vec![]),
+        )?;
+        let pin = self.pins.values_mut().next().context("Missing pin")?;
+        let start = pin.view.native_window().frame().origin;
+        for key in [KeyCode::ArrowRight, KeyCode::ArrowUp] {
+            pin.input(Input::Key(key, String::new()))?;
+        }
+        let end = pin.view.native_window().frame().origin;
+        ensure!(
+            end.x == start.x + 1. && end.y == start.y + 1.,
+            "Pin did not move right and up"
+        );
+        pin.transform("rotateRight")?;
+        let win = pin.view.native_window();
+        let work = win.screen().context("Missing pin screen")?.visibleFrame();
+        let frame = win.frame();
+        ensure!(
+            frame.origin.x >= work.origin.x
+                && frame.origin.y >= work.origin.y
+                && frame.origin.x + frame.size.width <= work.origin.x + work.size.width
+                && frame.origin.y + frame.size.height <= work.origin.y + work.size.height,
+            "Rotated pin {frame:?} outside {work:?}"
+        );
+        Ok(())
+    }
+
     pub(super) fn toggle_pins(&mut self) {
         let show = !self.pins.values().any(|p| p.view.win.is_visible());
         for p in self.pins.values() {
@@ -587,12 +627,25 @@ impl Pin {
                     Space => "edit",
                     _ => {
                         if let Some((x, y)) = arrow(k) {
-                            let p = self.view.win.outer_position()?;
                             let step = if shift { 10 } else { 1 };
-                            self.view.win.set_outer_position(PhysicalPosition::new(
-                                p.x + x * step,
-                                p.y + y * step,
-                            ))
+                            #[cfg(target_os = "macos")]
+                            {
+                                // A physical pixel on Retina is half a point. AppKit
+                                // rounds the window origin, so move in whole points.
+                                let win = self.view.native_window();
+                                let mut frame = win.frame();
+                                frame.origin.x += f64::from(x * step);
+                                frame.origin.y -= f64::from(y * step);
+                                win.setFrame_display(frame, false);
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                let p = self.view.win.outer_position()?;
+                                self.view.win.set_outer_position(PhysicalPosition::new(
+                                    p.x + x * step,
+                                    p.y + y * step,
+                                ));
+                            }
                         }
                         ""
                     }
@@ -641,6 +694,44 @@ impl Pin {
         self.undo = Some(previous);
         self.opaque = is_opaque(&self.src);
         (self.w, self.h) = self.src.dimensions();
+        #[cfg(target_os = "macos")]
+        if matches!(cmd, "rotateRight" | "rotateLeft" | "undo") {
+            let win = self.view.native_window();
+            if let Some(screen) = win.screen() {
+                let work = screen.visibleFrame();
+                let dpi = screen.backingScaleFactor();
+                if !self.thumbnail {
+                    self.scale = self
+                        .scale
+                        .min(work.size.width * dpi / self.w as f64)
+                        .min(work.size.height * dpi / self.h as f64);
+                }
+                let (w, h) = self.dims();
+                let mut f = win.frame();
+                let centered = |origin: f64, length: f64, new: f64, min: f64, available: f64| {
+                    (origin + (length - new) / 2.).clamp(min, min + (available - new).max(0.))
+                };
+                let width = w as f64 / dpi;
+                let height = h as f64 / dpi;
+                f.origin.x = centered(
+                    f.origin.x,
+                    f.size.width,
+                    width,
+                    work.origin.x,
+                    work.size.width,
+                );
+                f.origin.y = centered(
+                    f.origin.y,
+                    f.size.height,
+                    height,
+                    work.origin.y,
+                    work.size.height,
+                );
+                f.size = objc2_foundation::NSSize::new(width, height);
+                win.setFrame_display(f, false);
+                return Ok(());
+            }
+        }
         self.resize();
         Ok(())
     }

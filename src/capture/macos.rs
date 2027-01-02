@@ -74,20 +74,16 @@ impl Desktop {
         // sub-point edges in pixels, including odd-sized Retina recordings.
         let (x, w, dx) = enclosing_points(area.x as u32, area.w, self.scale);
         let (y, h, dy) = enclosing_points(area.y as u32, area.h, self.scale);
-        let shot = self
-            .source
-            .capture_area(x as i32, y as i32, w, h)
-            .context("无法读取屏幕，请检查录屏权限")?;
-        let img = RgbaImage::from_raw(shot.width(), shot.height(), shot.into_raw())
-            .context("无法读取图像")?;
+        let img = crate::mac::capture(
+            self.source,
+            (x, y, w, h),
+            (
+                (w as f64 * self.scale).round() as u32,
+                (h as f64 * self.scale).round() as u32,
+            ),
+        )?;
         ensure!(
-            img.dimensions()
-                == (
-                    (w as f64 * self.scale).round() as u32,
-                    (h as f64 * self.scale).round() as u32
-                )
-                && dx + area.w <= img.width()
-                && dy + area.h <= img.height(),
+            dx + area.w <= img.width() && dy + area.h <= img.height(),
             "屏幕分辨率或缩放已变化，请重新截图"
         );
         if img.dimensions() == (area.w, area.h) {

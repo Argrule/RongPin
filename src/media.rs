@@ -1,11 +1,14 @@
 use crate::capture::Area;
 use anyhow::{ensure, Context, Result};
+#[cfg(not(target_os = "macos"))]
 use arboard::{Clipboard, ImageData};
 use image::{
     codecs::png::{CompressionType, FilterType, PngEncoder},
     ImageEncoder, RgbaImage,
 };
-use std::{borrow::Cow, sync::Arc};
+#[cfg(not(target_os = "macos"))]
+use std::borrow::Cow;
+use std::sync::Arc;
 
 pub type Photo = Arc<RgbaImage>;
 
@@ -32,18 +35,32 @@ pub fn crop(img: &Photo, r: Area) -> Result<Photo> {
 }
 
 pub fn clipboard() -> Result<RgbaImage> {
-    let mut board = Clipboard::new()?;
-    let data = board
-        .get_image()
-        .context("剪贴板中没有图片，请先复制一张图片")?;
-    RgbaImage::from_raw(
-        data.width as u32,
-        data.height as u32,
-        data.bytes.into_owned(),
-    )
-    .context("剪贴板图片无效")
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac::read_photo(None)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut board = Clipboard::new()?;
+        let data = board
+            .get_image()
+            .context("剪贴板中没有图片，请先复制一张图片")?;
+        RgbaImage::from_raw(
+            data.width as u32,
+            data.height as u32,
+            data.bytes.into_owned(),
+        )
+        .context("剪贴板图片无效")
+    }
 }
 pub fn copy(img: &RgbaImage) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut png = Vec::new();
+        write_png(&mut png, img)?;
+        crate::mac::copy_png(&png)
+    }
+    #[cfg(not(target_os = "macos"))]
     Clipboard::new()?.set_image(ImageData {
         width: img.width() as usize,
         height: img.height() as usize,
@@ -64,13 +81,40 @@ pub fn quick_save(dir: &mut Option<std::path::PathBuf>, img: &RgbaImage) -> Resu
     let Some(dir) = dir else { return Ok(false) };
     let path = dir.join(format!("RongPin-{}.png", crate::stamp()));
     let file = std::fs::File::create_new(&path)?;
-    PngEncoder::new_with_quality(file, CompressionType::Fast, FilterType::Sub).write_image(
+    write_png(file, img)?;
+    Ok(true)
+}
+
+fn write_png(out: impl std::io::Write, img: &RgbaImage) -> Result<()> {
+    let encoder = PngEncoder::new_with_quality(out, CompressionType::Fast, FilterType::Sub);
+    #[cfg(target_os = "macos")]
+    let encoder = {
+        let mut encoder = encoder;
+        encoder.set_icc_profile(crate::mac::profile()?)?;
+        encoder
+    };
+    encoder.write_image(
         img,
         img.width(),
         img.height(),
         image::ExtendedColorType::Rgba8,
     )?;
-    Ok(true)
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mac_png_roundtrip() {
+    use image::ImageDecoder;
+    let mut bytes = Vec::new();
+    let image = RgbaImage::from_pixel(8, 8, image::Rgba([189, 61, 18, 255]));
+    write_png(&mut bytes, &image).unwrap();
+    let mut decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&bytes)).unwrap();
+    assert_eq!(
+        decoder.icc_profile().unwrap().unwrap(),
+        crate::mac::profile().unwrap()
+    );
+    assert_eq!(image::load_from_memory(&bytes).unwrap().into_rgba8(), image);
 }
 
 pub fn save(win: &tao::window::Window, img: &RgbaImage) -> Result<bool> {
@@ -94,7 +138,7 @@ pub fn save(win: &tao::window::Window, img: &RgbaImage) -> Result<bool> {
         "请选择 PNG 或 JPG 后缀"
     );
     if ext == "png" {
-        img.save(path)?;
+        write_png(std::fs::File::create(path)?, img)?;
     } else {
         image::DynamicImage::ImageRgba8(img.clone())
             .into_rgb8()
@@ -119,7 +163,11 @@ pub fn load(path: &std::path::Path) -> Result<Photo> {
         w.max(h) <= 32000 && u64::from(w) * u64::from(h) <= 50_000_000,
         "图片过大，请先裁剪后打开"
     );
-    Ok(Arc::new(image::open(path)?.into_rgba8()))
+    #[cfg(target_os = "macos")]
+    let img = crate::mac::read_photo(Some(path))?;
+    #[cfg(not(target_os = "macos"))]
+    let img = image::open(path)?.into_rgba8();
+    Ok(Arc::new(img))
 }
 #[test]
 fn native_crop() {

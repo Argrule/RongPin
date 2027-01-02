@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 mod capture;
 mod keys;
+#[cfg(target_os = "macos")]
+mod mac;
 mod media;
 mod ocr;
 mod pins;
@@ -58,6 +60,8 @@ enum Msg {
     RetryKeys,
     Shot(String, Result<(Photo, Vec<Area>)>),
     Done(Result<session::Output>),
+    #[cfg(target_os = "macos")]
+    Saved(Result<bool>),
     Progress(String),
 }
 type Proxy = EventLoopProxy<Msg>;
@@ -255,6 +259,10 @@ impl App {
         self.view.paint(&c, 255, false)
     }
     fn start(&mut self, kind: String, delay: Duration) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        if !mac::authorize() {
+            return Ok(());
+        }
         let desktop = Desktop::current()?;
         self.desktop = desktop;
         self.mode = "loading";
@@ -312,7 +320,7 @@ impl App {
         Ok(())
     }
     #[cfg(target_os = "macos")]
-    fn check_overlay(&mut self) -> Result<()> {
+    fn check_overlay(&mut self, target: &Target) -> Result<()> {
         // Exercise the real window and crop path without recording the CI desktop.
         let desktop = self.desktop;
         let Area { w, h, .. } = desktop.bounds;
@@ -343,7 +351,38 @@ impl App {
             crop.dimensions() == (97, 81) && *crop.get_pixel(0, 0) == marker,
             "Incorrect bottom-right crop"
         );
+        editor.draft = Some(annotation::Mark {
+            tool: "text",
+            color: INK,
+            size: 18.,
+            points: vec![P(5., 5.)],
+            text: String::new(),
+        });
+        for (key, digit) in [
+            (KeyCode::Digit1, "1"),
+            (KeyCode::Digit1, "1"),
+            (KeyCode::Digit2, "2"),
+            (KeyCode::Digit3, "3"),
+        ] {
+            editor.input(Input::Text(digit.into()), &self.view, None)?;
+            editor.input(Input::Key(key, digit.into()), &self.view, None)?;
+        }
+        editor.input(Input::Text("测试".into()), &self.view, None)?;
+        editor.input(Input::Key(KeyCode::Space, " ".into()), &self.view, None)?;
+        ensure!(
+            editor.draft.as_ref().unwrap().text == "1123测试",
+            "IME double input"
+        );
+        let (emoji, _) = render::card("😀")?;
+        ensure!(
+            emoji
+                .enumerate_pixels()
+                .any(|(x, _, p)| x > 10 && p[0] > 170 && p[1] > 100 && p[2] < 95),
+            "Missing color emoji"
+        );
         self.hide();
+        self.check_pin(target)?;
+        ui_trace("IME, color emoji, pin movement and rotated bounds verified");
         ui_trace(&format!(
             "Full display {w}x{h} at {}x and bottom-right crop verified",
             desktop.scale
@@ -354,6 +393,11 @@ impl App {
     fn begin_session(&mut self, kind: String, mut a: Area) -> Result<()> {
         let desktop = self.desktop;
         let screen = desktop.bounds;
+        #[cfg(target_os = "macos")]
+        if !mac::authorize() {
+            self.hide();
+            return Ok(());
+        }
         a.x += screen.x;
         a.y += screen.y;
         ensure!(a.w >= 8 && a.h >= 8, "选区过小");
@@ -363,7 +407,7 @@ impl App {
         if kind != "scroll" {
             ensure!(
                 session::ffmpeg().is_some(),
-                "录制需要 ffmpeg.exe，请放在程序旁边"
+                "录制需要 FFmpeg，请先安装或放在程序旁边"
             );
         }
         self.view.conceal();
@@ -418,6 +462,13 @@ impl App {
     }
     fn stop(&mut self, save: bool) {
         if let Some(tx) = self.stop.take() {
+            self.panel = if save {
+                "正在完成…"
+            } else {
+                "正在取消…"
+            }
+            .into();
+            self.view.win.request_redraw();
             let _ = tx.send(save);
         }
     }
@@ -537,8 +588,23 @@ impl App {
                 return Ok(());
             }
             Msg::Progress(text) => {
-                self.panel = text;
-                self.view.win.request_redraw();
+                if self.stop.is_some() {
+                    self.panel = text;
+                    self.view.win.request_redraw();
+                }
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            Msg::Saved(result) => {
+                self.mode = "idle";
+                self.notice(
+                    target,
+                    if result? {
+                        "录制已保存"
+                    } else {
+                        "已取消保存"
+                    },
+                );
                 return Ok(());
             }
             Msg::Done(result) => {
@@ -549,22 +615,28 @@ impl App {
                     session::Output::File(path) => {
                         self.hide();
                         let ext = path.extension().unwrap().to_string_lossy();
-                        if let Some(dest) = rfd::FileDialog::new()
-                            .set_title("保存录制")
-                            .add_filter(ext.to_uppercase(), &[&*ext])
-                            .set_file_name(format!("RongPin-{}.{ext}", stamp()))
-                            .save_file()
+                        let name = format!("RongPin-{}.{ext}", stamp());
+                        #[cfg(target_os = "macos")]
                         {
-                            if dest != path {
-                                fs::copy(&path, dest).with_context(|| {
-                                    format!("保存失败，录制文件保留在 {}", path.display())
-                                })?;
-                                fs::remove_file(&path)?;
-                            }
-                            self.notice(target, "录制已保存");
-                        } else {
-                            fs::remove_file(path)?;
-                            self.notice(target, "已取消保存");
+                            self.mode = "saving";
+                            mac::recording_panel(self.proxy.clone(), path, name)?;
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let dest = rfd::FileDialog::new()
+                                .set_title("保存录制")
+                                .add_filter(ext.to_uppercase(), &[&*ext])
+                                .set_file_name(name)
+                                .save_file();
+                            let saved = session::save_recording(&path, dest.as_deref())?;
+                            self.notice(
+                                target,
+                                if saved {
+                                    "录制已保存"
+                                } else {
+                                    "已取消保存"
+                                },
+                            );
                         }
                     }
                 }
@@ -582,9 +654,9 @@ impl App {
         if cmd == "quit" && checking_macos_ui() {
             ensure!(
                 self.mode == "bind" && self.binding == 2,
-                "Dock binding did not open"
+                "Status bar binding did not open"
             );
-            ui_trace("Dock shortcut editor opened");
+            ui_trace("Status bar shortcut editor opened");
         }
         if matches!(self.mode, "notice" | "bind") {
             self.hide()
@@ -793,6 +865,12 @@ impl App {
         flow: &mut ControlFlow,
     ) -> Result<()> {
         match event {
+            #[cfg(target_os = "macos")]
+            Event::MainEventsCleared => {
+                if let Some(e) = self.editor.as_mut() {
+                    e.end_input_batch();
+                }
+            }
             Event::UserEvent(msg) => self.handle(msg, target, flow)?,
             Event::WindowEvent {
                 window_id, event, ..
@@ -922,6 +1000,14 @@ fn run() -> Result<()> {
     #[cfg(target_os = "macos")]
     ui_trace("Launching event loop");
     let ev = EventLoopBuilder::<Msg>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    let ev = {
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+        let mut ev = ev;
+        ev.set_activation_policy(ActivationPolicy::Accessory);
+        ev.set_dock_visibility(false);
+        ev
+    };
     let proxy = ev.create_proxy();
     #[cfg(not(target_os = "macos"))]
     let mut app = new_app(&ev, proxy)?;
@@ -958,7 +1044,7 @@ fn run() -> Result<()> {
             if std::env::args_os().nth(1).as_deref()
                 == Some(std::ffi::OsStr::new("--check-macos-overlay"))
             {
-                *flow = match app.check_overlay() {
+                *flow = match app.check_overlay(target) {
                     Ok(()) => ControlFlow::Exit,
                     Err(e) => {
                         eprintln!("::error::{e:#}");
@@ -967,7 +1053,7 @@ fn run() -> Result<()> {
                 };
                 return;
             }
-            ui_trace("Checking Dock, status item and application menu");
+            ui_trace("Checking hidden Dock, status item and application menu");
             if app.keys.has_conflict() {
                 eprintln!(
                     "::error::Mac hotkey registration failed: {:?}",

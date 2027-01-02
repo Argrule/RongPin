@@ -137,9 +137,41 @@ impl Engine {
     }
     fn read(&mut self, img: &RgbaImage, r: Rect) -> Result<Option<Line>> {
         let crop = imageops::crop_imm(img, r.x, r.y, r.w, r.h).to_image();
+        let (mut text, mut centers, mut score) = self.decode(&crop, r)?;
+        // Retry uncertain text only. Keep the original if a shorter reading
+        // merely drops difficult characters to raise its mean confidence.
+        if score < 0.86 && r.w <= 3200 && r.h <= 160 {
+            if let Some(clear) = contrast(&crop) {
+                let (retry, positions, quality) = self.decode(&clear, r)?;
+                if quality > score + 0.04
+                    && positions.len() >= centers.len()
+                    && !retry.trim().is_empty()
+                {
+                    (text, centers, score) = (retry, positions, quality);
+                }
+            }
+        }
+        if text.trim().is_empty() || score < 0.53 {
+            return Ok(None);
+        }
+        restore_spaces(&crop, r, &mut text, &mut centers)?;
+        let mut edges = vec![r.x as f32];
+        edges.extend(centers.windows(2).map(|p| (p[0] + p[1]) / 2.));
+        edges.push((r.x + r.w) as f32);
+        Ok(Some(Line {
+            text,
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            edges,
+        }))
+    }
+
+    fn decode(&mut self, crop: &RgbaImage, r: Rect) -> Result<(String, Vec<f32>, f32)> {
         let width = ((r.w as f32 * 48. / r.h as f32).ceil() as usize).clamp(8, 3200);
         let padded = width.div_ceil(8) * 8;
-        let input = preprocess(&crop, width, 48, padded)?;
+        let input = preprocess(crop, width, 48, padded)?;
         let pred = self.rec.run(ort::inputs![input])?;
         let (shape, data) = pred[0].try_extract_tensor::<f32>()?;
         let n = *shape.last().context("识别输出为空")? as usize;
@@ -168,64 +200,104 @@ impl Engine {
             }
             prev = id;
         }
-        if text.trim().is_empty() || confidence / (centers.len() as f32) < 0.53 {
-            return Ok(None);
-        }
-        // CTC sometimes suppresses English spaces. Restore only wide gaps
-        // with a flat background between two Latin letters/digits.
-        let mut chars: Vec<char> = text.chars().collect();
-        ensure!(centers.len() == chars.len(), "不支持的多字符词条");
-        for i in (1..chars.len()).rev() {
-            if !chars[i - 1].is_ascii_alphanumeric() || !chars[i].is_ascii_alphanumeric() {
-                continue;
-            }
-            if chars[i - 1].is_ascii_digit() && chars[i].is_ascii_digit() {
-                continue;
-            }
-            let start = centers[i - 1].round() as u32;
-            let end = centers[i].round() as u32;
-            let mut blank = 0;
-            let mut gap = (0, 0);
-            for x in start..end {
-                let mut low = 255u8;
-                let mut high = 0u8;
-                for y in r.y..r.y + r.h {
-                    let v = img.get_pixel(x, y)[1];
-                    low = low.min(v);
-                    high = high.max(v);
-                }
-                if high - low < 35 {
-                    blank += 1;
-                } else {
-                    blank = 0;
-                }
-                if blank > gap.0 {
-                    gap = (blank, x + 1);
-                }
-            }
-            let mid = gap.1 as f32 - gap.0 as f32 / 2.;
-            if gap.0 >= 4
-                && gap.0 as f32 > r.h as f32 * 0.35
-                && mid > centers[i - 1] + 1.
-                && mid < centers[i] - 1.
-            {
-                chars.insert(i, ' ');
-                centers.insert(i, mid);
-            }
-        }
-        let text = chars.into_iter().collect();
-        let mut edges = vec![r.x as f32];
-        edges.extend(centers.windows(2).map(|p| (p[0] + p[1]) / 2.));
-        edges.push((r.x + r.w) as f32);
-        Ok(Some(Line {
-            text,
-            x: r.x,
-            y: r.y,
-            w: r.w,
-            h: r.h,
-            edges,
-        }))
+        let score = confidence / centers.len().max(1) as f32;
+        Ok((text, centers, score))
     }
+}
+
+fn luminance(p: &image::Rgba<u8>) -> u8 {
+    let [r, g, b, a] = p.0.map(u32::from);
+    let gray = (77 * r + 150 * g + 29 * b) >> 8;
+    (255 - (255 - gray) * a / 255) as u8
+}
+
+fn contrast(img: &RgbaImage) -> Option<RgbaImage> {
+    let mut hist = [0usize; 256];
+    for px in img.pixels() {
+        hist[luminance(px) as usize] += 1;
+    }
+    let count = img.as_raw().len() / 4;
+    let percentile = |percent| {
+        let mut total = 0;
+        hist.iter()
+            .position(|n| {
+                total += n;
+                total > count * percent / 100
+            })
+            .unwrap_or(255) as u8
+    };
+    let (lo, hi) = (percentile(2), percentile(98));
+    let range = hi - lo;
+    let invert = percentile(50) < lo + range / 2;
+    if range < 18 || (!invert && range >= 215) {
+        return None;
+    }
+    Some(RgbaImage::from_fn(img.width(), img.height(), |x, y| {
+        let l = luminance(img.get_pixel(x, y)).clamp(lo, hi);
+        let gray = (u16::from(if invert { hi - l } else { l - lo }) * 255 / u16::from(range)) as u8;
+        image::Rgba([gray, gray, gray, 255])
+    }))
+}
+
+// A CTC blank can separate letters in one word. Require both an unusually
+// large step and visible whitespace for gaps narrower than 35% of line height.
+fn restore_spaces(
+    img: &RgbaImage,
+    r: Rect,
+    text: &mut String,
+    centers: &mut Vec<f32>,
+) -> Result<()> {
+    let mut steps: Vec<_> = centers.windows(2).map(|p| p[1] - p[0]).collect();
+    let middle = steps.len().saturating_sub(1) / 2;
+    let typical = if steps.len() >= 3 {
+        *steps.select_nth_unstable_by(middle, f32::total_cmp).1
+    } else {
+        f32::INFINITY
+    };
+    let mut chars: Vec<char> = text.chars().collect();
+    ensure!(centers.len() == chars.len(), "不支持的多字符词条");
+    for i in (1..chars.len()).rev() {
+        if !chars[i - 1].is_ascii_alphanumeric() || !chars[i].is_ascii_alphanumeric() {
+            continue;
+        }
+        if chars[i - 1].is_ascii_digit() && chars[i].is_ascii_digit() {
+            continue;
+        }
+        let start = centers[i - 1].round() as u32;
+        let end = centers[i].round() as u32;
+        let mut blank = 0;
+        let mut gap = (0, 0);
+        for x in start..end {
+            let mut low = 255u8;
+            let mut high = 0u8;
+            for y in 0..r.h {
+                let v = luminance(img.get_pixel(x - r.x, y));
+                low = low.min(v);
+                high = high.max(v);
+            }
+            if high - low < 16 {
+                blank += 1;
+            } else {
+                blank = 0;
+            }
+            if blank > gap.0 {
+                gap = (blank, x + 1);
+            }
+        }
+        let mid = gap.1 as f32 - gap.0 as f32 / 2.;
+        if gap.0 >= 3
+            && (gap.0 as f32 > r.h as f32 * 0.35
+                || (gap.0 as f32 >= r.h as f32 * 0.18
+                    && centers[i] - centers[i - 1] > 1.25 * typical))
+            && mid > centers[i - 1] + 1.
+            && mid < centers[i] - 1.
+        {
+            chars.insert(i, ' ');
+            centers.insert(i, mid);
+        }
+    }
+    *text = chars.into_iter().collect();
+    Ok(())
 }
 
 fn preprocess(img: &RgbaImage, w: usize, h: usize, pad: usize) -> Result<Tensor<f32>> {
@@ -299,6 +371,31 @@ fn components(map: &[f32], dw: usize, dh: usize, w: u32, h: u32) -> Vec<Rect> {
 mod tests {
     use super::*;
     #[test]
+    fn word_gaps_do_not_split_numbers() {
+        let r = Rect {
+            x: 13,
+            y: 8,
+            w: 40,
+            h: 20,
+        };
+        let img = RgbaImage::from_fn(40, 20, |x, y| {
+            let ink = (3..17).contains(&y) && matches!(x, 1..=7 | 9..=15 | 21..=27 | 29..=35);
+            image::Rgba(if ink {
+                [10, 0, 0, 255]
+            } else {
+                [255, 0, 0, 255]
+            })
+        });
+        for (raw, expected) in [("abCD", "ab CD"), ("1234", "1234")] {
+            let mut text = raw.to_owned();
+            let mut centers = vec![17., 25., 37., 45.];
+            restore_spaces(&img, r, &mut text, &mut centers).unwrap();
+            assert_eq!(text, expected);
+            assert_eq!(centers.len(), text.len());
+        }
+        assert!(contrast(&RgbaImage::new(4, 4)).is_none());
+    }
+    #[test]
     fn embedded_ocr() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -320,6 +417,26 @@ mod tests {
             .replace(' ', "");
         assert!(text.contains("屏幕截图与文字识别"));
         assert!(text.contains("RongPin2027HelloWorld12345"));
+        let english = lines
+            .iter()
+            .find(|line| line.text == "Hello World 12345")
+            .unwrap();
+        let bounds = Rect {
+            x: english.x,
+            y: english.y,
+            w: english.w,
+            h: english.h,
+        };
+        for gain in [25u8, 95] {
+            let dim = RgbaImage::from_fn(img.width(), img.height(), |x, y| {
+                let shade =
+                    115 + (u16::from(luminance(img.get_pixel(x, y))) * u16::from(gain) / 255) as u8;
+                image::Rgba([shade, shade, shade, 255])
+            });
+            let after = e.read(&dim, bounds).unwrap().unwrap();
+            assert_eq!(after.text, "Hello World 12345");
+            assert_eq!(after.edges.len(), after.text.chars().count() + 1);
+        }
         let mut small = imageops::resize(&img, 390, 105, FilterType::Triangle);
         for _ in 0..2 {
             let rows = e.recognize(&small).unwrap();

@@ -26,6 +26,24 @@ fn main() {
             runtime.display()
         );
     }
+    if os == "macos" {
+        println!("cargo:rerun-if-changed=src/mac_native.m");
+        cc::Build::new()
+            .file("src/mac_native.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("rongpin_mac");
+        for framework in [
+            "AppKit",
+            "CoreGraphics",
+            "CoreText",
+            "ImageIO",
+            "ScreenCaptureKit",
+            "UniformTypeIdentifiers",
+        ] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
     if os != "windows" {
         return;
     }

@@ -4,9 +4,14 @@ use image::RgbaImage;
 use std::{
     fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::{Receiver, RecvTimeoutError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
+        Arc,
+    },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -110,10 +115,11 @@ pub fn scroll(
 
 pub fn ffmpeg() -> Option<PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.to_owned();
-    std::iter::once(dir)
-        .chain(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        ))
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let paths = std::iter::once(dir).chain(std::env::split_paths(&path));
+    #[cfg(target_os = "macos")]
+    let paths = paths.chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    paths
         .filter(|p| p.is_absolute())
         .map(|p| {
             p.join(if cfg!(windows) {
@@ -131,6 +137,16 @@ pub fn record(
     gif: bool,
     stop: Receiver<bool>,
     report: impl Fn(String),
+) -> Result<Output> {
+    encode(area, gif, stop, report, move || desktop.grab(area))
+}
+
+fn encode(
+    area: Area,
+    gif: bool,
+    stop: Receiver<bool>,
+    report: impl Fn(String),
+    mut grab: impl FnMut() -> Result<RgbaImage> + Send + 'static,
 ) -> Result<Output> {
     let exe = ffmpeg().context("未找到 FFmpeg，请将它放到 RongPin 可执行文件旁边")?;
     let ext = if gif { "gif" } else { "mp4" };
@@ -182,53 +198,134 @@ pub fn record(
             "+faststart",
         ]);
     }
+    let log = path.with_extension(format!("{ext}.log"));
+    let errors = fs::File::create_new(&log).context("无法创建录制日志")?;
     let mut child = command
         .arg(&path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(errors))
         .spawn()
         .context("无法启动 FFmpeg")?;
-    let result = (|| -> Result<bool> {
-        let mut pipe = child.stdin.take().context("编码器未就绪")?;
-        let started = Instant::now();
-        let mut frames = 0;
-        let mut last = 0;
-        loop {
-            let frame = desktop.grab(area)?;
-            let due = (started.elapsed().as_secs_f64() * fps as f64) as u64 + 1;
-            while frames < due {
-                pipe.write_all(&frame)?;
-                frames += 1;
+    let mut pipe = child.stdin.take().context("编码器未就绪")?;
+    let stopping = Arc::new(AtomicBool::new(false));
+    let stop_writer = stopping.clone();
+    let (tx, result) = mpsc::channel();
+    // Never wait for a blocked pipe on the thread responsible for stopping FFmpeg.
+    let started = Instant::now();
+    let writer = thread::spawn(move || {
+        let mut feed = || -> Result<()> {
+            let mut frames = 0u64;
+            while frames == 0 || !stop_writer.load(Ordering::Acquire) {
+                let frame = grab()?;
+                ensure!(frame.dimensions() == (area.w, area.h), "录制尺寸已变化");
+                let due = (started.elapsed().as_secs_f64() * fps as f64) as u64 + 1;
+                while frames < due {
+                    pipe.write_all(&frame)?;
+                    frames += 1;
+                    if stop_writer.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                }
+                thread::park_timeout(
+                    Duration::from_secs_f64(frames as f64 / fps as f64)
+                        .saturating_sub(started.elapsed()),
+                );
             }
-            let seconds = started.elapsed().as_secs();
-            if seconds != last {
-                last = seconds;
-                report(format!(
-                    "{}   {:02}:{:02}",
-                    ext.to_uppercase(),
-                    seconds / 60,
-                    seconds % 60
-                ));
+            Ok(())
+        };
+        let outcome = feed();
+        // Publish the result before EOF, so a successful exit always has a result.
+        let _ = tx.send(outcome);
+        drop(pipe);
+    });
+    let mut last = 0;
+    let mut request = None;
+    let mut deadline = None;
+    let mut outcome = None;
+    let status = loop {
+        if request.is_none() {
+            request = match stop.recv_timeout(Duration::from_millis(40)) {
+                Ok(save) => Some(save),
+                Err(RecvTimeoutError::Disconnected) => Some(false),
+                Err(RecvTimeoutError::Timeout) => None,
+            };
+            if request.is_some() {
+                stopping.store(true, Ordering::Release);
+                writer.thread().unpark();
+                deadline = Some(Instant::now() + Duration::from_secs(12));
             }
-            let wait = Duration::from_secs_f64(frames as f64 / fps as f64)
-                .saturating_sub(started.elapsed());
-            match stop.recv_timeout(wait) {
-                Ok(done) => return Ok(done),
-                Err(RecvTimeoutError::Disconnected) => return Ok(false),
-                _ => {}
+        } else {
+            thread::sleep(Duration::from_millis(25));
+        }
+        if outcome.is_none() {
+            if let Ok(done) = result.try_recv() {
+                outcome = Some(done);
+                deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(12));
             }
         }
-    })();
-    let status = child.wait()?;
-    if !matches!(result, Ok(true)) || !status.success() {
+        if let Some(status) = child.try_wait()? {
+            stopping.store(true, Ordering::Release);
+            break Some(status);
+        }
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            let _ = child.kill();
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+            break None;
+        }
+        let seconds = started.elapsed().as_secs();
+        if request.is_none() && seconds != last {
+            last = seconds;
+            report(format!(
+                "{}   {:02}:{:02}",
+                ext.to_uppercase(),
+                seconds / 60,
+                seconds % 60
+            ));
+        }
+    };
+    if request == Some(false) {
         let _ = fs::remove_file(&path);
-    }
-    if !result.context("录制失败，请检查 FFmpeg 或磁盘空间")? {
+        let _ = fs::remove_file(&log);
         return Ok(Output::Cancelled);
     }
-    ensure!(status.success(), "编码失败，请检查 FFmpeg 的编码器支持");
+    let completed = outcome.or_else(|| result.try_recv().ok());
+    let error = match (status, completed) {
+        (None, _) => Some("编码器结束超时".to_owned()),
+        (_, Some(Err(e))) => Some(format!("录制中断：{e}")),
+        (Some(exit), Some(Ok(())))
+            if exit.success()
+                && request == Some(true)
+                && fs::metadata(&path).is_ok_and(|m| m.len() > 0) =>
+        {
+            None
+        }
+        _ => Some("编码失败，请检查 FFmpeg".to_owned()),
+    };
+    if let Some(reason) = error {
+        if let Ok(mut file) = fs::OpenOptions::new().append(true).open(&log) {
+            let _ = writeln!(file, "{reason}");
+        }
+        anyhow::bail!("{reason}，日志位于 {}", log.display());
+    }
+    let _ = fs::remove_file(log);
     Ok(Output::File(path))
+}
+
+pub fn save_recording(path: &Path, dest: Option<&Path>) -> Result<bool> {
+    if let Some(dest) = dest {
+        if path != dest {
+            fs::copy(path, dest)
+                .with_context(|| format!("保存失败，录制保留在 {}", path.display()))?;
+            fs::remove_file(path)?;
+        }
+        Ok(true)
+    } else {
+        fs::remove_file(path)?;
+        Ok(false)
+    }
 }
 
 #[cfg(test)]
@@ -284,5 +381,55 @@ fn recording_smoke_test() {
         } else {
             &data[4..8] == b"ftyp"
         });
+    }
+}
+
+#[test]
+#[ignore = "requires ffmpeg with libx264, no screen access needed"]
+fn synthetic_recording() {
+    let a = Area {
+        x: 0,
+        y: 0,
+        w: 81,
+        h: 65,
+    };
+    for gif in [true, false] {
+        for save in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(450));
+                tx.send(save).unwrap();
+            });
+            let output = encode(
+                a,
+                gif,
+                rx,
+                |_| {},
+                move || {
+                    Ok(RgbaImage::from_pixel(
+                        a.w,
+                        a.h,
+                        image::Rgba([40, 120, 160, 255]),
+                    ))
+                },
+            )
+            .unwrap();
+            if !save {
+                assert!(matches!(output, Output::Cancelled));
+                continue;
+            }
+            let Output::File(path) = output else { panic!() };
+            let decoded = Command::new(ffmpeg().unwrap())
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args(["-f", "null", "-"])
+                .output()
+                .unwrap();
+            assert!(decoded.status.success() && decoded.stderr.is_empty());
+            let dest = path.with_extension("saved");
+            assert!(save_recording(&path, Some(&dest)).unwrap());
+            assert!(!path.exists());
+            fs::remove_file(dest).unwrap();
+        }
     }
 }

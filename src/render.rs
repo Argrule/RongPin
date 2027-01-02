@@ -1,7 +1,9 @@
 use super::*;
+#[cfg(not(target_os = "macos"))]
 use ab_glyph::{Font, FontVec, ScaleFont};
 use image::RgbaImage;
 use tiny_skia::*;
+use unicode_segmentation::UnicodeSegmentation;
 pub const INK: u32 = 0x202737;
 pub const HOT: u32 = 0xf15a28;
 pub const WHITE: u32 = 0xffffff;
@@ -292,6 +294,11 @@ impl Canvas {
         }
         RgbaImage::from_raw(w, h, bytes).unwrap()
     }
+    #[cfg(target_os = "macos")]
+    pub fn text(&mut self, p: P, s: &str, size: f32, col: u32) {
+        crate::mac::text(s, size, col, Some(&mut self.0), p.0, p.1);
+    }
+    #[cfg(not(target_os = "macos"))]
     pub fn text(&mut self, p: P, s: &str, size: f32, col: u32) {
         let (w, h) = (self.0.width() as i32, self.0.height() as i32);
         let buf = self.0.data_mut();
@@ -399,17 +406,22 @@ fn scale_on_white(img: &RgbaImage, dst: &mut [u8], width: usize, scale: f32) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 thread_local! {
     static FONT:Option<FontVec>={
         let win=PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(||"C:/Windows".into())).join("Fonts");
         [win.join("msyh.ttc"),win.join("simhei.ttf"),win.join("segoeui.ttf"),
-        "/System/Library/Fonts/PingFang.ttc".into(),"/System/Library/Fonts/STHeiti Medium.ttc".into(),
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".into(),
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc".into(),
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf".into()]
         .iter().find_map(|p|FontVec::try_from_vec(fs::read(p).ok()?).ok())
     };
 }
+#[cfg(target_os = "macos")]
+pub fn width(s: &str, size: f32) -> f32 {
+    crate::mac::text(s, size, 0, None, 0., 0.)
+}
+#[cfg(not(target_os = "macos"))]
 pub fn width(s: &str, size: f32) -> f32 {
     FONT.with(|font| {
         font.as_ref().map_or(0., |font| {
@@ -496,8 +508,11 @@ pub fn card(text: &str) -> Result<(Photo, Vec<rongpin_ocr::Line>)> {
     let mut lines = vec![];
     let mut add = |text: String, x: u32, y: u32, size: f32| {
         let mut edges = vec![x as f32];
-        for ch in text.chars() {
-            edges.push(edges.last().unwrap() + width(&ch.to_string(), size))
+        for cluster in text.graphemes(true) {
+            // Selection offsets are Unicode scalars, but a joined emoji is one glyph.
+            let start = *edges.last().unwrap();
+            let end = start + width(cluster, size);
+            edges.extend(std::iter::repeat_n(end, cluster.chars().count()));
         }
         let w = (*edges.last().unwrap() - x as f32).ceil() as _;
         lines.push(rongpin_ocr::Line {
@@ -522,14 +537,14 @@ pub fn card(text: &str) -> Result<(Photo, Vec<rongpin_ocr::Line>)> {
         for raw in text.lines() {
             let mut line = String::new();
             let mut len = 0.;
-            for ch in raw.replace('\t', "    ").chars() {
-                let d = width(&ch.to_string(), 20.);
+            for ch in raw.replace('\t', "    ").graphemes(true) {
+                let d = width(ch, 20.);
                 if len + d > 740. {
                     add(std::mem::take(&mut line), 20, y, 20.);
                     y += 31;
                     len = 0.;
                 }
-                line.push(ch);
+                line.push_str(ch);
                 len += d;
             }
             if !line.is_empty() {

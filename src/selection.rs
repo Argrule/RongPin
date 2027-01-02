@@ -62,7 +62,12 @@ impl Selection {
     }
     pub fn text(&self) -> String {
         let mut parts = vec![];
-        self.ranges(|l, a, b| parts.push(l.text.chars().skip(a).take(b - a).collect::<String>()));
+        self.ranges(|l, a, mut b| {
+            while b + 1 < l.edges.len() && l.edges[b] == l.edges[b + 1] {
+                b += 1;
+            }
+            parts.push(l.text.chars().skip(a).take(b - a).collect::<String>())
+        });
         parts.join("\n")
     }
     pub fn draw(&self, c: &mut Canvas, m: Map) {

@@ -15,6 +15,8 @@ enum Drag {
 }
 pub struct Editor {
     pub src: Photo,
+    #[cfg(target_os = "macos")]
+    committed: bool,
     frame: Option<Canvas>,
     pub file: bool,
     pub mode: String,
@@ -45,6 +47,8 @@ impl Editor {
         let mut e = Self {
             src,
             frame: None,
+            #[cfg(target_os = "macos")]
+            committed: false,
             file,
             mode,
             whole,
@@ -226,6 +230,10 @@ impl Editor {
     }
     fn writing(&self) -> Option<&Mark> {
         self.draft.as_ref().filter(|m| m.tool == "text")
+    }
+    #[cfg(target_os = "macos")]
+    pub fn end_input_batch(&mut self) {
+        self.committed = false;
     }
     pub fn finish(&mut self) {
         if let Some(m) = self.draft.take() {
@@ -442,7 +450,10 @@ impl Editor {
                 Enter | NumpadEnter if shift => m.text.push('\n'),
                 Enter | NumpadEnter => self.finish(),
                 Backspace => {
-                    m.text.pop();
+                    use unicode_segmentation::UnicodeSegmentation;
+                    if let Some((i, _)) = m.text.grapheme_indices(true).next_back() {
+                        m.text.truncate(i);
+                    }
                 }
                 KeyV if ctrl => m.text.extend(
                     arboard::Clipboard::new()?
@@ -596,6 +607,16 @@ impl Editor {
         if !matches!(e, Input::Move | Input::Mods) {
             self.tip.clear()
         }
+        // Tao on macOS queues insertText before the physical key for the
+        // same keystroke. Only consume that paired key, never repeated text.
+        #[cfg(target_os = "macos")]
+        if std::mem::take(&mut self.committed)
+            && self.writing().is_some()
+            && matches!(&e, Input::Key(_, _))
+            && !ptr.ctrl()
+        {
+            return Ok("");
+        }
         let cmd = match e {
             Input::Close => "close",
             Input::Down(Right, _) => self.cancel(),
@@ -647,6 +668,15 @@ impl Editor {
             Input::Key(k, text) => self.key(k, text, ptr, last, &view.win)?,
             Input::Text(s) => {
                 if let Some(m) = self.draft.as_mut().filter(|m| m.tool == "text") {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let committed: String = s.chars().filter(|c| !c.is_control()).collect();
+                        if !ptr.ctrl() && !committed.is_empty() {
+                            m.text.push_str(&committed);
+                            self.committed = true;
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     m.text.push_str(&s)
                 }
                 ""
