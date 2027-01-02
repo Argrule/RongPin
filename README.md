@@ -5,6 +5,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Argrule/RongPin/releases/latest">下载最新版</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#快捷键">快捷键</a> ·
   <a href="#贴图取字">贴图取字</a> ·
@@ -21,7 +22,7 @@
 > [!IMPORTANT]
 > 目前仅保证 **Windows x64** 上的功能和使用体验。macOS 和 Linux 支持尚不完善，后续会持续改进。
 
-登录 GitHub，打开 [三平台自动构建](https://github.com/Argrule/RongPin/actions/workflows/windows.yml)，选择 `main` 分支最近一次成功的构建，在页面底部的 **Artifacts** 中按系统下载。下表以 0.4.0 为例。仓库首页的 **Code → Download ZIP** 提供的是[源码](#源码构建)。
+打开 **[下载最新版](https://github.com/Argrule/RongPin/releases/latest)**，在 **Assets** 中按系统选择文件，无需登录。下表以 0.4.0 为例。每个版本附带 `SHA256SUMS.txt`，可用于核对下载文件。
 
 | 系统 | 下载文件 | 安装与启动 |
 | --- | --- | --- |
@@ -124,7 +125,13 @@ cargo build --locked --release
 
 构建时会把运行库复制到 `target/release/runtime/win-x64/`。如需便携包，在 PowerShell 7 中运行 `./scripts/package-windows.ps1`，压缩包会生成在 `target/` 下。
 
+### 自动构建与发布
+
 推送到 `main`、推送 `v*` 标签、向 `main` 提交拉取请求或手动触发工作流时，GitHub Actions 会生成上表中的安装包。上传前，工作流会从安装目录、解压目录或挂载的磁盘映像运行 `--check-ocr`，使用内置样图检查中英文识别。macOS 在 Intel 运行器上测试，并校验通用程序和运行库都包含 Apple Silicon 架构。
+
+日常构建的测试包可登录 GitHub 后在 [Desktop builds](https://github.com/Argrule/RongPin/actions/workflows/windows.yml) 的 **Artifacts** 中下载。普通推送和拉取请求不会创建 Release。
+
+发布新版本时，先更新 `Cargo.toml` 和 `Cargo.lock` 中的版本号并合入 `main`。在 **Desktop builds → Run workflow** 中选择 `main`，勾选发布选项，或推送对应的 `vX.Y.Z` 标签。三平台检查全部通过后，工作流会将四个文件和 SHA-256 校验清单发布到 [Releases](https://github.com/Argrule/RongPin/releases)，保留已发布的版本。
 
 <details>
 <summary>运行测试</summary>
