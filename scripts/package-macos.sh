@@ -69,8 +69,35 @@ hdiutil create -volname RongPin -srcfolder "$volume" -format UDZO -fs HFS+ -ov "
 hdiutil verify "$dmg"
 mount="$work/mounted"
 mkdir "$mount"
+# A background process can briefly hold the test volume after OCR exits.
+# Only the read-only mount created by this job is eligible for forced detach.
+detach_test_dmg() {
+  local delay rc
+  for delay in 0 1 2 4; do
+    if (( delay )); then
+      echo "DMG still busy, retrying detach in ${delay}s"
+      sleep "$delay"
+    fi
+    if hdiutil detach "$mount"; then
+      return 0
+    else
+      rc=$?
+    fi
+    # macOS EBUSY. Do not force-detach on unrelated errors.
+    if (( rc != 16 )); then return "$rc"; fi
+  done
+  echo "DMG still busy after retries, forcing detach of the read-only test volume"
+  hdiutil detach "$mount" -force
+}
+
+cleanup_test_dmg() {
+  local result=$1
+  detach_test_dmg || echo "::warning::Could not detach temporary DMG (exit $?). Original build status: $result"
+  exit "$result"
+}
+
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
-trap 'hdiutil detach "$mount"' EXIT
+trap 'cleanup_test_dmg "$?"' EXIT
 mounted="$mount/RongPin.app"
 codesign --verify --deep --strict --all-architectures --verbose=2 "$mounted"
 lipo "$mounted/Contents/MacOS/RongPin" -verify_arch x86_64 arm64
