@@ -1,120 +1,159 @@
-![RongPin · 截图、贴图，在图上直接选字](assets/banner.svg)
+<div align="center">
 
-<p align="center">
-  <a href="https://github.com/Argrule/RongPin/actions/workflows/windows.yml"><img alt="三平台构建状态" src="https://github.com/Argrule/RongPin/actions/workflows/windows.yml/badge.svg?branch=main"></a>
+![RongPin — 截图、贴图，在图上直接选字](assets/banner.svg)
+
+<p>
+  <a href="https://github.com/Argrule/RongPin/actions/workflows/windows.yml"><img alt="构建状态" src="https://github.com/Argrule/RongPin/actions/workflows/windows.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/Argrule/RongPin/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/Argrule/RongPin?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=F15A28"></a>
+  <img alt="Rust 1.91" src="https://img.shields.io/badge/Rust-1.91-202737?logo=rust">
+  <img alt="离线 PaddleOCR" src="https://img.shields.io/badge/OCR-PaddleOCR%20v4%20%E7%A6%BB%E7%BA%BF-288AFF">
+  <img alt="桌面平台" src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20x64%20%7C%20macOS%20%7C%20Linux-475569">
 </p>
 
-<p align="center">
-  <a href="https://github.com/Argrule/RongPin/releases/latest">下载最新版</a> ·
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#快捷键">快捷键</a> ·
-  <a href="#贴图取字">贴图取字</a> ·
+<p>
+  <strong><a href="https://github.com/Argrule/RongPin/releases/latest">下载最新版</a></strong> ·
+  <a href="#核心特性">核心特性</a> ·
+  <a href="#下载与安装">下载与安装</a> ·
+  <a href="#快速上手">快速上手</a> ·
+  <a href="#快捷键速查">快捷键速查</a> ·
+  <a href="#贴图与离线取字">贴图与离线取字</a> ·
+  <a href="#进阶功能">进阶功能</a> ·
   <a href="#源码构建">源码构建</a> ·
   <a href="https://github.com/Argrule/RongPin/issues">反馈问题</a>
 </p>
 
-**RongPin** 是一款用 Rust 编写的桌面截图工具，常驻系统托盘。把截图贴在屏幕上，既能边看边对照，也能像选网页文字一样拖选图中文字，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制。
+</div>
 
-识别模型随程序提供，使用 PaddleOCR 和 ONNX Runtime 在本机运行。**截图、贴图和文字识别都可以离线使用。**
+**RongPin** 是一款使用原生 **Rust** 编写的桌面截图、贴图与离线取字工具，轻量常驻系统托盘。把参考画面钉在屏幕旁对照时，无需打开额外的识别窗口，就能像选中网页文字一样直接在贴图上拖选目标内容，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 即刻复制。
 
-## 快速开始
+程序内置 **PaddleOCR（PP-OCRv4）** 检测与识别模型及 **ONNX Runtime** 推理引擎，截图、贴图与文字识别**全程在本机离线运行**，无需联网，也无需另装 Python、Windows OCR 或 WebView2。
+
+---
+
+## 核心特性
+
+![RongPin 四大核心特性概览](assets/features.svg)
+
+---
+
+## 下载与安装
+
+前往 **[GitHub Releases 最新版](https://github.com/Argrule/RongPin/releases/latest)**（无需登录），在页面底部的 **Assets** 中按系统选择安装包。每个版本均附带 `SHA256SUMS.txt`，可用于校验下载文件完整性。
+
+| 操作系统 | 安装包格式 | 安装与启动方式 |
+| :--- | :--- | :--- |
+| **Windows x64（安装版）** | `RongPin-*-windows-x64-setup.exe` | 退出旧版后运行安装程序，默认安装至当前用户目录，从开始菜单启动 |
+| **Windows x64（便携版）** | `RongPin-*-windows-x64.zip` | 完整解压并保留同级 `runtime` 目录，双击 `RongPin.exe` 即可运行 |
+| **macOS 13+**（Intel & Apple Silicon） | `RongPin-*-macos-universal.dmg` | 打开磁盘映像并将 `RongPin` 拖入「应用程序」，首次启动按提示授予屏幕录制权限 |
+| **Ubuntu 24.04 x64** | `RongPin-*-linux-amd64.deb` | 执行 `sudo apt install ./RongPin-*-linux-amd64.deb`，从应用菜单或终端 `rongpin` 启动 |
 
 > [!IMPORTANT]
-> 目前仅保证 **Windows x64** 上的功能和使用体验。macOS 和 Linux 支持尚不完善，后续会持续改进。
+> **平台支持说明**
+> - 目前仅完整验证并保证 **Windows x64** 上的全部功能与交互体验；macOS 与 Linux 版本尚处于持续完善阶段。
+> - **macOS**：当前采用临时签名（未经 Apple 开发者签名与公证），首次打开如遇系统限制，请在系统设置「隐私与安全性」中允许运行。
+> - **Linux**：安装 `.deb` 时可能需联网补齐 GTK 3、AppIndicator 与中文字体等系统依赖，建议在支持系统托盘的 **X11** 桌面环境下使用。
 
-打开 **[下载最新版](https://github.com/Argrule/RongPin/releases/latest)**，在 **Assets** 中按系统选择文件，无需登录。下表以 0.4.0 为例。每个版本附带 `SHA256SUMS.txt`，可用于核对下载文件。
+---
 
-| 系统 | 下载文件 | 安装与启动 |
-| --- | --- | --- |
-| Windows x64 | `RongPin-0.4.0-windows-x64-setup.exe` | 退出旧版后运行安装程序，安装到当前用户目录，从开始菜单启动 |
-| Windows x64 便携版 | `RongPin-0.4.0-windows-x64.zip` | 完整解压，保留 `runtime` 目录，双击 `RongPin.exe` |
-| macOS 13+，Intel 和 Apple Silicon | `RongPin-0.4.0-macos-universal.dmg` | 打开磁盘映像，将 RongPin 拖入“应用程序”，启动后按系统提示授予屏幕录制权限 |
-| Ubuntu 24.04 x64 | `RongPin-0.4.0-linux-amd64.deb` | 在下载目录运行 `sudo apt install ./RongPin-0.4.0-linux-amd64.deb`，从应用菜单或用 `rongpin` 启动 |
+## 快速上手
 
-各版本都内置文字检测和识别模型，并附带 ONNX Runtime，无需另装 Python、Windows OCR 或 WebView2。Linux 安装时可能需要联网补齐 GTK、AppIndicator 和中文字体等系统依赖，建议使用支持托盘的 X11 桌面。macOS 应用使用临时签名，未经过 Apple 开发者签名和公证，首次启动可能受到系统限制。
+![RongPin 托盘交互与三步上手工作流](assets/workflow.svg)
 
-Windows 启动后，在任务栏通知区域找到橙色取景框图标。左键截图，中键贴出剪贴板内容，右键打开菜单和设置。
+启动后程序常驻任务栏通知区域（系统托盘）：**左键**开始区域截图，**中键**贴出剪贴板内容，**右键**打开菜单、历史记录与热键设置。
 
-| 想做什么 | 怎么操作 |
-| --- | --- |
-| 截一张图发给别人 | 按 **Ctrl + F1**，拖出选区，松开鼠标后直接粘贴到聊天窗口 |
-| 把参考图放在旁边 | 按 **F1** 框选，再按 **Ctrl + T** 置顶。拖动空白处移动，滚轮缩放 |
-| 临时让贴图让开 | 按 **Shift + F3** 隐藏全部贴图，再按一次原位恢复 |
-| 把一段话当便签 | 复制文字后按 **F3**。复制 `#F8713C` 或 `248, 113, 60` 则生成色卡 |
-| 从图片里复制一段话 | 在贴图上拖选文字，按 **Ctrl + C**。双击空白处关闭贴图 |
-| 一次复制整块文字 | 按 **Ctrl + Alt + O** 框选，识别完成后文字会自动全选，按 **Ctrl + C** 复制 |
+### 常见场景速查
 
-## 快捷键
+| 你想做什么 | 操作方式 |
+| :--- | :--- |
+| **截一张图直接发到聊天窗口** | 按 <kbd>Ctrl</kbd> + <kbd>F1</kbd> 拖出选区，松开鼠标自动复制图片，直接粘贴即可 |
+| **把参考图钉在屏幕旁对照** | 按 <kbd>F1</kbd> 框选后按 <kbd>Ctrl</kbd> + <kbd>T</kbd> 置顶贴出；拖动空白处移动，滚动滚轮缩放 |
+| **从图片里复制一段文字** | 直接在贴图文字上拖选，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制；双击非文字空白处关闭贴图 |
+| **一次性提取整块文字** | 按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>O</kbd> 框选，识别完成后文字自动全选，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制 |
+| **把文字或色值变成桌面便签** | 复制文本后按 <kbd>F3</kbd> 生成文字贴图；复制 `#F8713C` 或 `248, 113, 60` 自动生成色卡 |
+| **临时让所有贴图让开视野** | 按 <kbd>Shift</kbd> + <kbd>F3</kbd> 一键隐藏全部贴图，再按一次在原位恢复 |
 
-| 全局快捷键 | 功能 |
-| --- | --- |
-| <kbd>F1</kbd> | 区域截图。拖动框选，或单击选中窗口 |
-| <kbd>Ctrl</kbd> + <kbd>F1</kbd> | 框选后自动复制图片 |
-| <kbd>F3</kbd> | 贴出图片、纯文本、颜色或文件路径。复制单个 PNG、JPEG、BMP 文件可直接贴图。截图时优先贴出选区 |
-| <kbd>Shift</kbd> + <kbd>F3</kbd> | 隐藏或显示全部贴图 |
-| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>O</kbd> | 取字贴图，自动选中全部识别结果 |
-| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> | 全屏截图并进入标注 |
+---
 
-**修改按键**　右键托盘图标 → **修改快捷键** → 选择功能 → 按下新组合键。按 Esc 取消。菜单显示“冲突”时，可以换一个组合键，或释放被占用的按键，RongPin 会自动重试。
+## 快捷键速查
 
-<details>
-<summary><strong>截图与标注快捷键</strong></summary>
+### 全局快捷键
 
-| 操作 | 按键 |
-| --- | --- |
-| 取色并复制色值 | 框选前用 WASD 微调光标，Shift 切换 HEX / RGB，C 复制 |
-| 复用上次选区 | 截图时按 R |
-| 浏览最近截图 | 无标注时按逗号、句号前后切换 |
-| 放大 / 缩小选区边界 | Ctrl + 方向键 / Ctrl + Shift + 方向键 |
-| 选中全屏 / 框选正方形 | Ctrl + A / 按住 Shift 拖动 |
-| 移动选区 | 方向键每次 1 像素，按住 Shift 每次 10 像素 |
-| 贴出选区 | Ctrl + T、P 或在选区内单击中键 |
-| 贴图并选中所有文字 | O |
-| 撤销 / 重做标注 | Ctrl + Z / Ctrl + Y |
-| 复制图片 / 保存为 PNG 或 JPEG | Enter 或 Ctrl + C / Ctrl + S |
-| 快速保存 PNG | Ctrl + Shift + S，首次使用选择本次运行的目录 |
-| 显示或隐藏工具条 / 调节笔粗 | 空格 / 选中标注工具后滚动滚轮 |
-| 清除全部标注 | Ctrl + Shift + Z |
-| 结束文字输入 / 换行 | Enter / Shift + Enter |
-| 取消当前操作 | Esc |
+| 默认快捷键 | 功能 | 说明 |
+| :--- | :--- | :--- |
+| <kbd>F1</kbd> | **区域截图** | 拖动鼠标自由框选，或单击自动探测并选中窗口 |
+| <kbd>Ctrl</kbd> + <kbd>F1</kbd> | **快速截图并复制** | 框选松开鼠标后自动将图片复制到剪贴板 |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> | **全屏截图** | 立即截取全屏并进入标注编辑界面 |
+| <kbd>F3</kbd> | **剪贴板贴图** | 贴出图片、纯文本、色值或复制的单个 `PNG` / `JPEG` / `BMP` 文件；截图时按下则优先贴出当前选区 |
+| <kbd>Shift</kbd> + <kbd>F3</kbd> | **隐藏 / 显示全部贴图** | 一键暂隐桌面全部贴图，再次按下原位恢复 |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>O</kbd> | **取字贴图** | 框选贴图并在后台识别完成后自动全选全部文字 |
 
-</details>
+> [!TIP]
+> **自定义与热键冲突处理**：右键托盘图标 → **修改快捷键** → 选择功能 → 按下新的功能键（`F1`–`F24`）或组合键，按 <kbd>Esc</kbd> 取消。若菜单提示 `(冲突)`，说明按键正被其他程序占用；更换组合键或释放被占用的按键后，RongPin 会自动重试注册。
 
-## 贴图取字
+### 截图与标注界面快捷键
 
-每张贴图都会在后台识别。鼠标移到可选文字上时，指针会变成文本光标。支持跨行拖选、反向选择、按住 Shift 扩选和双击选中文字块。
+| 功能 | 快捷操作 |
+| :--- | :--- |
+| **放大镜像素取色** | 框选前用 <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> 微调光标，<kbd>Shift</kbd> 切换 `HEX` / `RGB`，按 <kbd>C</kbd> 复制色值 |
+| **全屏选区 / 正方形选区** | <kbd>Ctrl</kbd> + <kbd>A</kbd> / 按住 <kbd>Shift</kbd> 拖动鼠标 |
+| **复用上次选区 / 浏览历史** | 按 <kbd>R</kbd> 复用上次选区；无标注时按 <kbd>,</kbd> / <kbd>.</kbd> 前后切换最近截图 |
+| **像素级移动选区** | 方向键每次移动 `1 px`，按住 <kbd>Shift</kbd> + 方向键每次移动 `10 px` |
+| **放大 / 缩小选区边界** | <kbd>Ctrl</kbd> + 方向键 / <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + 方向键 |
+| **调节画笔粗细 / 隐藏工具条** | 选中标注工具后滚动**滚轮**（或点击 `+` / `−`）/ 按 <kbd>Space</kbd> 切换工具条显隐 |
+| **文字输入确认 / 换行** | <kbd>Enter</kbd> 结束输入 / <kbd>Shift</kbd> + <kbd>Enter</kbd> 换行 |
+| **撤销 / 重做 / 清空全部标注** | <kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Ctrl</kbd> + <kbd>Y</kbd> / <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd> |
+| **贴出选区 / 贴图并全选文字** | <kbd>Ctrl</kbd> + <kbd>T</kbd>、<kbd>P</kbd> 或选区内**单击鼠标中键** / 按 <kbd>O</kbd> 贴图并全选文字 |
+| **复制图片到剪贴板** | <kbd>Enter</kbd> 或 <kbd>Ctrl</kbd> + <kbd>C</kbd> |
+| **另存为 / 快速保存 PNG** | <kbd>Ctrl</kbd> + <kbd>S</kbd> 另存为 `PNG` 或 `JPEG` / <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd> 快速保存（首次指定本次运行目录） |
+| **取消当前工具或退出截图** | <kbd>Esc</kbd> |
 
-- **复制文字**　拖选后按 Ctrl + C，按 Ctrl + A 可以全选。
-- **复制图片**　未选中文字时按 Ctrl + C。已有选区时，按 Ctrl + Shift + C 仍可复制整张图。
-- **移动和关闭**　文字密集时按住 Alt 拖动。按 Esc 或 Ctrl + W 关闭贴图，托盘可恢复最后关闭的一张。双击非文字区域或按 Shift + Esc 则跳过此恢复记录。截图历史和剪贴板单独保留。
+---
 
-识别适合横排中文、英文和数字。竖排、倾斜或低对比度文字可能会出现漏字或选区偏移，复杂表格和公式会按普通文字处理。
+## 贴图与离线取字
 
-## 贴图操作
+### 图上直接选字
 
-| 想做什么 | 怎么操作 |
-| --- | --- |
-| 调整大小和透明度 | 滚轮缩放，Ctrl + 滚轮调整不透明度，中键单击或按 0 还原 |
-| 缩成小图 | Shift + 双击，再次操作恢复 |
-| 点击贴图后面的窗口 | 右键贴图 → 鼠标穿透。恢复时右键托盘 → **取消所有鼠标穿透** |
-| 旋转、翻转、灰度、反色 | 1 / 2 顺时针或逆时针旋转，3 / 4 水平或垂直翻转，5 转灰度，6 反色 |
-| 取色 | 按住 Alt 移动鼠标，Shift 切换格式，C 复制 |
-| 裁剪或标注 | 右键选择裁剪后拖出区域，Esc 取消。空格打开副本进行标注 |
-| 替换或撤销 | Ctrl + V 替换为剪贴板图片，Ctrl + Z 在最近一次变换前后切换 |
-| 保存贴图 | Ctrl + S 另存为，Ctrl + Shift + S 快速保存 |
-| 切换置顶 / 找回屏幕外的贴图 | 右键贴图切换置顶。更换显示器后可由托盘找回移出屏幕的贴图 |
+每张贴图创建后都会自动在后台执行离线识别。鼠标移至可选文字上方时，指针自动变为 `I` 型文本光标：
 
-## 更多功能
+- **灵活选区**：支持跨行拖选、反向选择、按住 <kbd>Shift</kbd> 单击扩选、**双击**快速选中整行文字块，或按 <kbd>Ctrl</kbd> + <kbd>A</kbd> 全选。
+- **智能复制**：已选中文字时按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制文本；未选中文字时按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制整张图（已有文字选区时，按 <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>C</kbd> 仍可强制复制原图）。
+- **防误触拖动**：文字密集不易点到空白处时，按住 <kbd>Alt</kbd> 即可在任意位置直接拖动贴图。
 
-- **标注与编辑**　框选后可添加矩形、椭圆、箭头、画笔、文字和马赛克。点击工具条的「…」展开直线、荧光笔、模糊、自动编号及橡皮擦。点击调色板右侧的吸管可从图中取色。也可先复制 HEX 或 RGB 色值，选好工具后按 Ctrl + V 设置颜色。托盘菜单也能打开本地图片或剪贴板图片，编辑时按住 Alt 拖动平移，Ctrl + 滚轮缩放，按 0 复位。
-- **延时截图**　可设置 3、5 或 10 秒延时，方便截取悬浮菜单。
-- **滚动长截图**　框选滚动区域，避开固定顶栏，点击“开始滚动拼接”。缓慢向下滚动，保留部分重叠内容，点击“完成”后继续编辑。
-- **区域录制**　支持无声 MP4 和 GIF。仅录制需要 FFmpeg，将 `ffmpeg.exe` 放在程序旁边或加入 `PATH`。
-- **最近截图**　托盘菜单可重新打开最近使用的图片。记录仅在本次运行的内存中保留，最多 5 张。大图会提前淘汰较早的记录。清空记录也会清除最近关闭的贴图和上次选区。
+> [!NOTE]
+> 内置识别模型针对**横排中文、英文与数字**进行了优化。竖排、倾斜或低对比度文字可能出现漏字或选区偏移；复杂表格与数学公式会按普通文本行处理。
+
+### 贴图交互与图像变换
+
+| 操作目标 | 操作方式 |
+| :--- | :--- |
+| **缩放与不透明度** | 滚轮（或 <kbd>+</kbd> / <kbd>-</kbd>）缩放大小；<kbd>Ctrl</kbd> + 滚轮调节不透明度；**中键单击**或按 <kbd>0</kbd> 一键还原 |
+| **微调贴图位置** | 方向键每次移动 `1 px`，按住 <kbd>Shift</kbd> + 方向键每次移动 `10 px` |
+| **折叠为缩略图** | <kbd>Shift</kbd> + **左键双击**缩成小图，再次操作恢复原尺寸 |
+| **鼠标穿透与窗口置顶** | 右键贴图切换**置顶**或开启**鼠标穿透**（穿透后可点击下方窗口；右键托盘 → **取消所有鼠标穿透**即可恢复） |
+| **旋转、翻转与滤镜** | <kbd>1</kbd> 顺时针旋转、<kbd>2</kbd> 逆时针旋转、<kbd>3</kbd> 水平翻转、<kbd>4</kbd> 垂直翻转、<kbd>5</kbd> 灰度、<kbd>6</kbd> 反色（变换后自动重新识别文字） |
+| **贴图内取色** | 按住 <kbd>Alt</kbd> 移动鼠标唤出放大镜，<kbd>Shift</kbd> 切换 `HEX` / `RGB`，按 <kbd>Alt</kbd> + <kbd>C</kbd> 复制色值 |
+| **二次裁剪与副本标注** | 右键选择**裁剪**后拖出区域（<kbd>Esc</kbd> 取消）；按 <kbd>Space</kbd> 打开贴图副本进入完整标注界面 |
+| **替换图片与撤销变换** | <kbd>Ctrl</kbd> + <kbd>V</kbd> 替换为剪贴板图片；<kbd>Ctrl</kbd> + <kbd>Z</kbd> 在最近一次图像变换前后切换 |
+| **保存与多屏找回** | <kbd>Ctrl</kbd> + <kbd>S</kbd> 另存为，<kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd> 快速保存；切换外接显示器后可由托盘**找回屏幕外的贴图** |
+| **关闭与恢复记录** | 按 <kbd>Esc</kbd> 或 <kbd>Ctrl</kbd> + <kbd>W</kbd> 关闭（托盘可恢复最后关闭的一张）；**双击非文字空白处**或按 <kbd>Shift</kbd> + <kbd>Esc</kbd> 则跳过此恢复记录 |
+
+---
+
+## 进阶功能
+
+| 功能模块 | 使用说明 |
+| :--- | :--- |
+| **12 种标注与外部图片编辑** | 主工具条提供**矩形、椭圆、箭头、画笔、马赛克、文字**，点击 `•••` 展开**直线、荧光笔、模糊、自动编号（①②③）、橡皮擦**。支持调色板**吸管**画面取色，或复制 `#HEX` / `RGB` 后按 <kbd>Ctrl</kbd> + <kbd>V</kbd> 套用颜色。托盘亦可打开本地图片或剪贴板图像，编辑时按住 <kbd>Alt</kbd> 拖拽平移、<kbd>Ctrl</kbd> + 滚轮缩放、按 <kbd>0</kbd> 复位 |
+| **滚动长截图** | 框选滚动内容区（避开固定顶栏或底栏），点击**开始滚动拼接**后缓慢向下滚动并保留部分重叠画面，完成后点击**完成**继续标注或保存 |
+| **区域录制（MP4 / GIF）** | 支持录制无声 `MP4` 视频与 `GIF` 动图。**仅录制功能需要 FFmpeg**（将 `ffmpeg.exe` 放在程序同级目录或加入系统 `PATH` 即可） |
+| **延时截图** | 右键托盘可在 `无延时`、`3 秒`、`5 秒`、`10 秒` 间切换，方便截取一触即逝的悬浮菜单 |
+| **内存级最近记录** | 托盘「最近截图」仅在本次运行内存中保留最多 **5 张**图片（大图会提前淘汰旧记录，不落盘保护隐私）。清空记录会同步清除最近关闭的贴图与上次选区 |
+
+---
 
 ## 源码构建
 
-Windows x64 需要 Rust 工具链（项目指定 1.91.0）、MSVC 和 Windows SDK。仓库已包含该平台所需的 ONNX Runtime 动态库与 OCR 模型。
+在 **Windows x64** 上编译需要 Rust 工具链（`rust-toolchain` 指定 `1.91.0`）、MSVC 生成工具与 Windows SDK。仓库已内置该平台所需的 ONNX Runtime 动态库与 PP-OCRv4 模型，克隆后可直接编译：
 
 ```powershell
 git clone https://github.com/Argrule/RongPin.git
@@ -123,37 +162,53 @@ cargo build --locked --release
 .\target\release\RongPin.exe
 ```
 
-构建时会把运行库复制到 `target/release/runtime/win-x64/`。如需便携包，在 PowerShell 7 中运行 `./scripts/package-windows.ps1`，压缩包会生成在 `target/` 下。
-
-### 自动构建与发布
-
-推送到 `main`、推送 `v*` 标签、向 `main` 提交拉取请求或手动触发工作流时，GitHub Actions 会生成上表中的安装包。上传前，工作流会从安装目录、解压目录或挂载的磁盘映像运行 `--check-ocr`，使用内置样图检查中英文识别。macOS 在 Intel 运行器上测试，并校验通用程序和运行库都包含 Apple Silicon 架构。
-
-日常构建的测试包可登录 GitHub 后在 [Desktop builds](https://github.com/Argrule/RongPin/actions/workflows/windows.yml) 的 **Artifacts** 中下载。普通推送和拉取请求不会创建 Release。
-
-发布新版本时，先更新 `Cargo.toml` 和 `Cargo.lock` 中的版本号并合入 `main`。在 **Desktop builds → Run workflow** 中选择 `main`，勾选发布选项，或推送对应的 `vX.Y.Z` 标签。三平台检查全部通过后，工作流会将四个文件和 SHA-256 校验清单发布到 [Releases](https://github.com/Argrule/RongPin/releases)，保留已发布的版本。
+编译脚本会自动将运行库复制到 `target/release/runtime/win-x64/`。如需生成便携压缩包，可在 **PowerShell 7** 中运行 `./scripts/package-windows.ps1`，产物位于 `target/` 目录下；如需重新生成多尺寸程序图标，可运行 `node assets/icon.cjs`。
 
 <details>
-<summary>运行测试</summary>
+<summary><strong>运行测试、代码检查与贴图演示模式</strong></summary>
 
 ```powershell
 cargo test --locked --release --workspace
 cargo clippy --locked --release --workspace --all-targets -- -D warnings
 ```
 
-退出托盘程序后，可执行 `cargo run --locked --release --features pin-demo` 打开示例图片，体验贴图和取字。
+退出后台托盘中的 RongPin 后，可执行以下命令打开内置样图，快速体验贴图与图上取字：
+
+```powershell
+cargo run --locked --release --features pin-demo
+```
 
 </details>
 
 <details>
-<summary>macOS 和 Linux 构建说明（实验性）</summary>
+<summary><strong>macOS 与 Linux 构建说明（实验性）</strong></summary>
 
-这两个平台的完整桌面应用尚未经过实机验证。请在目标系统上先运行 `python3 scripts/runtime.py` 准备对应架构的 ONNX Runtime，再执行 `cargo build --locked --release`。macOS 13 及以上使用 1.23.2，已有旧运行库的用户请重新执行脚本。Linux 使用 1.22.0。窗口和绘制分别使用 Tao 和 tiny-skia，macOS 与 Linux 使用 softbuffer 显示图像。Linux 需要 GTK 3、AppIndicator 和中文字体。自动探测窗口、贴图透明度和录制时隐藏控制条目前仅在 Windows 上实现。
+这两个平台的完整桌面应用尚未经过全量实机验证。请在目标系统上先拉取并校验对应架构的 ONNX Runtime，再执行编译：
+
+```bash
+python3 scripts/runtime.py
+cargo build --locked --release
+```
+
+- **运行库版本**：macOS 13+ 使用 ONNX Runtime `1.23.2`（已有旧版运行库的用户请重新执行脚本）；Linux 使用 `1.22.0`。
+- **图形与系统依赖**：窗口与矢量绘制分别使用 `tao` 和 `tiny-skia`，macOS 与 Linux 使用 `softbuffer` 显示图像。Linux 需要 GTK 3、AppIndicator 与中文字体。
+- **平台特性差异**：自动探测窗口、贴图不透明度调节与录制时隐藏控制条目前仅在 Windows 上实现。
 
 </details>
 
+<details>
+<summary><strong>GitHub Actions 自动构建与版本发布流程</strong></summary>
+
+- 向 `main` 推送代码或提交拉取请求时，GitHub Actions 会构建四个安装包。如果只改动 Markdown、`docs/` 下的文件或 README 的三张插图，则跳过构建。推送 `v*` 标签和手动运行不受此限制。上传前，工作流会运行 `--check-ocr` 测试中英文识别。macOS 在 Intel 运行器上测试，并检查程序和运行库是否包含 Apple Silicon 架构。
+- 登录 GitHub 后，可在 [Desktop builds](https://github.com/Argrule/RongPin/actions/workflows/windows.yml) 的 **Artifacts** 中下载测试包。**测试包保留 7 天**，已发布的正式版不受影响。
+- **发布正式版本**：更新 `Cargo.toml` 和 `Cargo.lock` 中的版本号并合入 `main` 后，在 **Desktop builds → Run workflow** 中选择 `main` 并勾选发布选项，或推送对应的 `vX.Y.Z` 标签。三平台检查全部通过后，工作流会将四个安装包和 `SHA256SUMS.txt` 发布到 [Releases](https://github.com/Argrule/RongPin/releases)（保留已发布版本）。
+
+</details>
+
+---
+
 ## 反馈与致谢
 
-欢迎通过 [GitHub Issues](https://github.com/Argrule/RongPin/issues) 提交问题或建议。遇到显示或取字问题时，请附上系统版本、屏幕缩放比例和复现步骤，示例图片请先遮盖隐私信息。
+欢迎通过 [GitHub Issues](https://github.com/Argrule/RongPin/issues) 提交问题或建议。遇到显示或取字问题时，请附上**系统版本、屏幕缩放比例与复现步骤**，上传示例图片前请先遮盖隐私信息。
 
-感谢 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)、[RapidOCR](https://github.com/RapidAI/RapidOCR) 和 [ONNX Runtime](https://github.com/microsoft/onnxruntime)。模型来源、校验值与第三方许可证见[第三方组件说明](licenses/README.md)。
+感谢 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)、[RapidOCR](https://github.com/RapidAI/RapidOCR) 与 [ONNX Runtime](https://github.com/microsoft/onnxruntime)。内置模型来源、`SHA-256` 校验值与开源许可证详见 **[第三方组件说明](licenses/README.md)**。

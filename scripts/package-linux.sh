@@ -18,7 +18,7 @@ done
 mkdir -p "$root/usr/bin" "$doc/assets" "$root/usr/share/applications" "$root/DEBIAN"
 ln -s ../lib/rongpin/RongPin "$root/usr/bin/rongpin"
 cp README.md "$doc/"
-cp assets/banner.svg "$doc/assets/"
+cp assets/banner.svg assets/features.svg assets/workflow.svg "$doc/assets/"
 cp -R licenses "$doc/"
 icons="$root/usr/share/icons/hicolor/256x256/apps"
 mkdir -p "$icons"

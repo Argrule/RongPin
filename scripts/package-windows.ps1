@@ -10,6 +10,8 @@ try {
         'RongPin.exe' = $exe.FullName
         'README.md' = 'README.md'
         'assets/banner.svg' = 'assets/banner.svg'
+        'assets/features.svg' = 'assets/features.svg'
+        'assets/workflow.svg' = 'assets/workflow.svg'
     }
     foreach ($dll in 'onnxruntime.dll', 'onnxruntime_providers_shared.dll') {
         $name = "runtime/win-x64/$dll"

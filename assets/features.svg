@@ -1,0 +1,212 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="452" viewBox="0 0 1200 452" role="img" aria-labelledby="featTitle featDesc">
+  <title id="featTitle">RongPin 四大核心特性概览</title>
+  <desc id="featDesc">图上离线选字、桌面贴图便签色卡、12 种原生标注与像素取色、滚动长截图与区域录屏。</desc>
+  <defs>
+    <linearGradient id="bentoBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#131A2B"/>
+      <stop offset="1" stop-color="#1B243B"/>
+    </linearGradient>
+    <radialGradient id="glowBlue" cx="0.82" cy="0.5" r="0.55">
+      <stop offset="0" stop-color="#288AFF" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#288AFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowOrange" cx="0.82" cy="0.5" r="0.55">
+      <stop offset="0" stop-color="#F15A28" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#F15A28" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowEmerald" cx="0.82" cy="0.5" r="0.55">
+      <stop offset="0" stop-color="#10B981" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="0.82" cy="0.5" r="0.55">
+      <stop offset="0" stop-color="#8B5CF6" stop-opacity="0.17"/>
+      <stop offset="1" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="cClip">
+      <rect width="588" height="214" rx="18"/>
+    </clipPath>
+  </defs>
+
+  <g font-family="'Segoe UI','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',system-ui,-apple-system,sans-serif">
+    <!-- CARD 1: 贴图离线取字 -->
+    <g transform="translate(0 0)">
+      <g clip-path="url(#cClip)">
+        <rect width="588" height="214" fill="url(#bentoBg)"/>
+        <rect width="588" height="214" fill="url(#glowBlue)"/>
+      </g>
+      <rect x="0.75" y="0.75" width="586.5" height="212.5" rx="17.25" fill="none" stroke="#64748B" stroke-opacity="0.32" stroke-width="1.5"/>
+
+      <!-- Left Copy -->
+      <rect x="28" y="28" width="136" height="24" rx="12" fill="#288AFF" fill-opacity="0.16" stroke="#288AFF" stroke-opacity="0.35"/>
+      <text x="96" y="44" text-anchor="middle" fill="#6BB0FF" font-size="11.5" font-weight="700" letter-spacing="0.8">OFFLINE PP-OCRv4</text>
+      <text x="28" y="88" fill="#F8FAFC" font-size="21" font-weight="700">贴图即选字，全程离线</text>
+      <text x="28" y="122" fill="#94A3B8" font-size="13.5">内置检测与识别模型及 ONNX Runtime</text>
+      <text x="28" y="146" fill="#94A3B8" font-size="13.5">跨行拖选、双击选行，无需联网零依赖</text>
+      <text x="28" y="182" fill="#64748B" font-size="12.5" font-weight="600">Ctrl + Alt + O 一键取字全选</text>
+
+      <!-- Right Mini UI -->
+      <g transform="translate(342 28)">
+        <rect x="2" y="6" width="218" height="156" rx="10" fill="#070B14" opacity="0.4"/>
+        <rect width="218" height="156" rx="10" fill="#FFFFFF" stroke="#475569" stroke-opacity="0.3"/>
+        <rect x="16" y="18" width="68" height="7" rx="3.5" fill="#CBD5E1"/>
+        <rect x="92" y="18" width="38" height="7" rx="3.5" fill="#E2E8F0"/>
+        <line x1="16" y1="36" x2="202" y2="36" stroke="#F1F5F9" stroke-width="1.5"/>
+
+        <rect x="16" y="50" width="144" height="7" rx="3.5" fill="#CBD5E1"/>
+        <!-- Highlighted Line -->
+        <rect x="16" y="69" width="152" height="26" rx="4" fill="#288AFF" fill-opacity="0.22"/>
+        <rect x="16" y="69" width="2.5" height="26" rx="1" fill="#288AFF"/>
+        <text x="24" y="87" fill="#0F2942" font-size="13" font-weight="700" font-family="Consolas,'SF Mono',Menlo,monospace">RUST_OCR_OFFLINE</text>
+        <g stroke="#1D4ED8" stroke-width="2" stroke-linecap="round">
+          <path d="M168 68V96"/>
+          <path d="M164 68H172"/>
+          <path d="M164 96H172"/>
+        </g>
+
+        <!-- Bottom HUD Pill -->
+        <rect x="22" y="114" width="174" height="26" rx="13" fill="#1E2638"/>
+        <circle cx="38" cy="127" r="3.5" fill="#34D399"/>
+        <text x="115" y="131.5" text-anchor="middle" fill="#F1F5F9" font-size="11.5" font-weight="600">本机推理 · 0 网络请求</text>
+      </g>
+    </g>
+
+    <!-- CARD 2: 桌面贴图、便签与色卡 -->
+    <g transform="translate(612 0)">
+      <g clip-path="url(#cClip)">
+        <rect width="588" height="214" fill="url(#bentoBg)"/>
+        <rect width="588" height="214" fill="url(#glowOrange)"/>
+      </g>
+      <rect x="0.75" y="0.75" width="586.5" height="212.5" rx="17.25" fill="none" stroke="#64748B" stroke-opacity="0.32" stroke-width="1.5"/>
+
+      <!-- Left Copy -->
+      <rect x="28" y="28" width="136" height="24" rx="12" fill="#F15A28" fill-opacity="0.16" stroke="#F15A28" stroke-opacity="0.38"/>
+      <text x="96" y="44" text-anchor="middle" fill="#FF9874" font-size="11.5" font-weight="700" letter-spacing="0.8">DESKTOP PINBOARD</text>
+      <text x="28" y="88" fill="#F8FAFC" font-size="21" font-weight="700">顺手的贴图、便签与色卡</text>
+      <text x="28" y="122" fill="#94A3B8" font-size="13.5">滚轮缩放、不透明度、鼠标穿透与缩略折叠</text>
+      <text x="28" y="146" fill="#94A3B8" font-size="13.5">复制纯文本或色值按 F3 秒变桌面卡片</text>
+      <text x="28" y="182" fill="#64748B" font-size="12.5" font-weight="600">Shift + F3 一键暂隐或恢复全部贴图</text>
+
+      <!-- Right Mini UI: Stacked Text Note + Color Swatch Card -->
+      <g transform="translate(340 26)">
+        <!-- Back Sticky Text Card -->
+        <g transform="translate(0 8)">
+          <rect width="168" height="104" rx="9" fill="#FFFDF7" stroke="#CBD5E1"/>
+          <rect x="14" y="16" width="4" height="16" rx="2" fill="#F59E0B"/>
+          <text x="25" y="29" fill="#1E293B" font-size="12.5" font-weight="700">文本便签贴图</text>
+          <text x="14" y="54" fill="#475569" font-size="12">核对版本号与校验清单</text>
+          <text x="14" y="76" fill="#64748B" font-size="11.5">随时拖选或双击关闭</text>
+        </g>
+        <!-- Front Color Swatch Card -->
+        <g transform="translate(64 56)">
+          <rect x="2" y="6" width="156" height="106" rx="10" fill="#070B14" opacity="0.45"/>
+          <rect width="156" height="106" rx="10" fill="#FFFFFF" stroke="#F15A28" stroke-width="1.4"/>
+          <rect x="12" y="12" width="132" height="44" rx="6" fill="#F15A28"/>
+          <text x="14" y="76" fill="#1E293B" font-size="13" font-weight="700" font-family="Consolas,'SF Mono',Menlo,monospace">#F15A28</text>
+          <text x="14" y="94" fill="#64748B" font-size="11.5" font-family="Consolas,'SF Mono',Menlo,monospace">RGB 241, 90, 40</text>
+        </g>
+        <!-- Top Pill -->
+        <rect x="120" y="2" width="98" height="24" rx="12" fill="#202737" stroke="#3B475E"/>
+        <text x="169" y="18" text-anchor="middle" fill="#E2E8F0" font-size="11" font-weight="600">穿透 · 85%</text>
+      </g>
+    </g>
+
+    <!-- CARD 3: 12 种原生标注与放大镜取色 -->
+    <g transform="translate(0 238)">
+      <g clip-path="url(#cClip)">
+        <rect width="588" height="214" fill="url(#bentoBg)"/>
+        <rect width="588" height="214" fill="url(#glowEmerald)"/>
+      </g>
+      <rect x="0.75" y="0.75" width="586.5" height="212.5" rx="17.25" fill="none" stroke="#64748B" stroke-opacity="0.32" stroke-width="1.5"/>
+
+      <!-- Left Copy -->
+      <rect x="28" y="28" width="136" height="24" rx="12" fill="#10B981" fill-opacity="0.15" stroke="#10B981" stroke-opacity="0.36"/>
+      <text x="96" y="44" text-anchor="middle" fill="#5EEAD4" font-size="11.5" font-weight="700" letter-spacing="0.8">NATIVE TINY-SKIA</text>
+      <text x="28" y="88" fill="#F8FAFC" font-size="21" font-weight="700">12 种原生标注与像素取色</text>
+      <text x="28" y="122" fill="#94A3B8" font-size="13.5">框线、箭头、马赛克、模糊、荧光笔与编号</text>
+      <text x="28" y="146" fill="#94A3B8" font-size="13.5">原生画布毫秒级响应，无需 WebView2</text>
+      <text x="28" y="182" fill="#64748B" font-size="12.5" font-weight="600">WASD 微调取色光标 · 吸管/剪贴板配色</text>
+
+      <!-- Right Mini UI: Annotated Canvas + Floating Toolbar + Loupe -->
+      <g transform="translate(342 26)">
+        <rect width="218" height="114" rx="9" fill="#F8FAFC" stroke="#F15A28" stroke-width="1.5"/>
+        <!-- Step Number Badge & Arrow & Mosaic -->
+        <circle cx="34" cy="36" r="12" fill="#F44732"/>
+        <text x="34" y="41" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">1</text>
+        <path d="M52 38L104 62" stroke="#F44732" stroke-width="3" stroke-linecap="round"/>
+        <path d="M95 65L106 63L101 53" stroke="#F44732" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        <!-- Mosaic Pixellation Block -->
+        <g transform="translate(114 52)">
+          <rect width="14" height="14" fill="#CBD5E1"/><rect x="14" width="14" height="14" fill="#94A3B8"/><rect x="28" width="14" height="14" fill="#E2E8F0"/>
+          <rect y="14" width="14" height="14" fill="#94A3B8"/><rect x="14" y="14" width="14" height="14" fill="#64748B"/><rect x="28" y="14" width="14" height="14" fill="#CBD5E1"/>
+        </g>
+        <!-- Magnifying Pixel Loupe -->
+        <g transform="translate(154 6)">
+          <circle cx="28" cy="28" r="24" fill="#1E2638" stroke="#FFFFFF" stroke-width="2.2"/>
+          <line x1="12" y1="28" x2="44" y2="28" stroke="#475569"/>
+          <line x1="28" y1="12" x2="28" y2="44" stroke="#475569"/>
+          <rect x="24" y="24" width="8" height="8" fill="#F15A28" stroke="#FFFFFF"/>
+        </g>
+        <!-- Floating White RongPin Toolbar -->
+        <g transform="translate(6 126)">
+          <rect x="1" y="3" width="206" height="36" rx="8" fill="#060912" opacity="0.4"/>
+          <rect width="206" height="36" rx="8" fill="#FFFFFF"/>
+          <circle cx="18" cy="18" r="6" fill="#F44732"/>
+          <circle cx="35" cy="18" r="6" fill="#FFB31A"/>
+          <circle cx="52" cy="18" r="6" fill="#19B579"/>
+          <circle cx="69" cy="18" r="6" fill="#2984FF"/>
+          <text x="95" y="23" text-anchor="middle" fill="#202737" font-size="14" font-weight="700">①</text>
+          <text x="118" y="23" text-anchor="middle" fill="#202737" font-size="14" font-weight="700">T</text>
+          <rect x="138" y="5" width="62" height="26" rx="6" fill="#F15A28"/>
+          <text x="169" y="22.5" text-anchor="middle" fill="#FFFFFF" font-size="12.5" font-weight="700">复制</text>
+        </g>
+      </g>
+    </g>
+
+    <!-- CARD 4: 滚动长截图与区域录屏 -->
+    <g transform="translate(612 238)">
+      <g clip-path="url(#cClip)">
+        <rect width="588" height="214" fill="url(#bentoBg)"/>
+        <rect width="588" height="214" fill="url(#glowViolet)"/>
+      </g>
+      <rect x="0.75" y="0.75" width="586.5" height="212.5" rx="17.25" fill="none" stroke="#64748B" stroke-opacity="0.32" stroke-width="1.5"/>
+
+      <!-- Left Copy -->
+      <rect x="28" y="28" width="136" height="24" rx="12" fill="#8B5CF6" fill-opacity="0.16" stroke="#8B5CF6" stroke-opacity="0.38"/>
+      <text x="96" y="44" text-anchor="middle" fill="#C4B5FD" font-size="11.5" font-weight="700" letter-spacing="0.8">SCROLL &amp; RECORD</text>
+      <text x="28" y="88" fill="#F8FAFC" font-size="21" font-weight="700">滚动长截图与区域录屏</text>
+      <text x="28" y="122" fill="#94A3B8" font-size="13.5">自动拼接长网页、长列表与多屏对话</text>
+      <text x="28" y="146" fill="#94A3B8" font-size="13.5">支持选区录制 MP4 / GIF 及 3–10 秒延时</text>
+      <text x="28" y="182" fill="#64748B" font-size="12.5" font-weight="600">最近 5 张截图仅驻留内存，保护隐私</text>
+
+      <!-- Right Mini UI: Stitched Long Scroll + GIF/MP4 Recorder -->
+      <g transform="translate(342 26)">
+        <!-- Left Vertical Long Scroll Strip -->
+        <g transform="translate(0 2)">
+          <rect width="84" height="158" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-opacity="0.5"/>
+          <rect x="10" y="14" width="46" height="6" rx="3" fill="#94A3B8"/>
+          <rect x="10" y="26" width="62" height="6" rx="3" fill="#CBD5E1"/>
+          <line x1="6" y1="52" x2="78" y2="52" stroke="#288AFF" stroke-dasharray="4 3" stroke-width="1.4"/>
+          <rect x="10" y="64" width="58" height="6" rx="3" fill="#CBD5E1"/>
+          <rect x="10" y="76" width="42" height="6" rx="3" fill="#E2E8F0"/>
+          <line x1="6" y1="102" x2="78" y2="102" stroke="#288AFF" stroke-dasharray="4 3" stroke-width="1.4"/>
+          <rect x="10" y="114" width="60" height="6" rx="3" fill="#CBD5E1"/>
+          <rect x="18" y="130" width="48" height="18" rx="9" fill="#E0F2FE"/>
+          <text x="42" y="143" text-anchor="middle" fill="#0369A1" font-size="10.5" font-weight="700">长图拼接</text>
+        </g>
+        <!-- Right Recording Frame -->
+        <g transform="translate(98 18)">
+          <rect width="120" height="126" rx="9" fill="#0E1525" stroke="#F15A28" stroke-width="1.6" stroke-dasharray="6 4"/>
+          <rect x="14" y="14" width="92" height="24" rx="12" fill="#202737"/>
+          <circle cx="28" cy="26" r="4" fill="#EF4444"/>
+          <text x="67" y="30" text-anchor="middle" fill="#F8FAFC" font-size="11.5" font-weight="700" font-family="Consolas,'SF Mono',Menlo,monospace">REC 00:08</text>
+          <rect x="14" y="54" width="42" height="24" rx="6" fill="#288AFF" fill-opacity="0.2" stroke="#288AFF" stroke-opacity="0.45"/>
+          <text x="35" y="70" text-anchor="middle" fill="#7CC0FF" font-size="11.5" font-weight="700">MP4</text>
+          <rect x="64" y="54" width="42" height="24" rx="6" fill="#F15A28" fill-opacity="0.2" stroke="#F15A28" stroke-opacity="0.45"/>
+          <text x="85" y="70" text-anchor="middle" fill="#FF9E7D" font-size="11.5" font-weight="700">GIF</text>
+          <rect x="24" y="92" width="72" height="22" rx="6" fill="#F15A28"/>
+          <text x="60" y="107" text-anchor="middle" fill="#FFFFFF" font-size="11.5" font-weight="700">完成录制</text>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

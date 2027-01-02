@@ -34,7 +34,13 @@ for file in "${files[@]}"; do
 done
 sha256sum "${files[@]}" > SHA256SUMS.txt
 
-cat > notes.md <<'EOF'
+changes="../docs/releases/$tag.md"
+: > notes.md
+if [[ -s $changes ]]; then
+  cat "$changes" >> notes.md
+  printf '\n## 安装与使用\n\n' >> notes.md
+fi
+cat >> notes.md <<'EOF'
 按 **F1** 框选截图，再按 **Ctrl + T** 贴到屏幕上。直接拖选贴图中的文字，按 **Ctrl + C** 复制。所有安装包均内置 PaddleOCR 模型和 ONNX Runtime，支持离线识别。
 
 | 系统 | 选择文件 | 使用方法 |

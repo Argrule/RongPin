@@ -13,7 +13,7 @@ dmg="$PWD/target/RongPin-$version-macos-universal.dmg"
 mkdir -p "$contents/MacOS" "$contents/Frameworks" "$resources/assets"
 ln -s /Applications "$volume/Applications"
 cp README.md "$resources/"
-cp assets/banner.svg "$resources/assets/"
+cp assets/banner.svg assets/features.svg assets/workflow.svg "$resources/assets/"
 cp -R licenses "$resources/"
 cp target/mac-notices/* "$resources/licenses/"
 
