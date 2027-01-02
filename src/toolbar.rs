@@ -8,6 +8,13 @@ pub struct Bar {
 }
 impl Bar {
     pub fn new(e: &Editor, r: R, screen: R) -> Self {
+        let shortcut = |standard, mac| {
+            if cfg!(target_os = "macos") {
+                mac
+            } else {
+                standard
+            }
+        };
         let mut items = vec![
             ("move", "移动选区"),
             ("box", "矩形"),
@@ -28,18 +35,18 @@ impl Bar {
         }
         items.extend([
             ("more", "更多工具"),
-            ("undo", "撤销  Ctrl+Z"),
-            ("redo", "重做  Ctrl+Y"),
+            ("undo", shortcut("撤销  Ctrl+Z", "撤销  Cmd+Z")),
+            ("redo", shortcut("重做  Ctrl+Y", "重做  Cmd+Shift+Z")),
             ("ocr", "贴图取字  O"),
         ]);
         if !e.file && e.marks.list.is_empty() && e.draft.is_none() {
             items.extend([("scrollMode", "滚动长截图"), ("video", "区域录制")])
         }
         items.extend([
-            ("pin", "贴图  Ctrl+T"),
-            ("save", "保存  Ctrl+S"),
+            ("pin", shortcut("贴图  Ctrl+T", "贴图  Cmd+T")),
+            ("save", shortcut("保存  Ctrl+S", "保存  Cmd+S")),
             ("close", "取消  Esc"),
-            ("copy", "复制  Enter"),
+            ("copy", shortcut("复制  Enter", "复制  Cmd+C")),
         ]);
         if e.mode == "scroll" {
             items = vec![("back", "返回"), ("scroll", "开始滚动拼接")]

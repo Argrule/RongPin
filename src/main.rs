@@ -883,6 +883,17 @@ fn run() -> Result<()> {
         if check_ui && matches!(event, Event::MainEventsCleared) {
             check_ui = false;
             ui_trace("Checking status item and application menu");
+            if app.keys.has_conflict() {
+                eprintln!(
+                    "::error::Mac hotkey registration failed: {:?}",
+                    (0..keys::ACTIONS.len())
+                        .map(|i| app.keys.label(i))
+                        .collect::<Vec<_>>()
+                );
+                *flow = ControlFlow::ExitWithCode(1);
+                return;
+            }
+            ui_trace("All six global shortcuts registered");
             if let Err(e) = app.tray.check_macos_ui() {
                 eprintln!("::error::{e:#}");
                 *flow = ControlFlow::ExitWithCode(1);

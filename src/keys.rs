@@ -20,6 +20,16 @@ const DEFAULTS: [&str; ACTIONS.len()] = [
     "Ctrl+F1",
     "Shift+F3",
 ];
+// The Mac defaults avoid brightness / Mission Control and Apple's ⇧⌘3/4/5.
+#[cfg(any(target_os = "macos", test))]
+const MAC_DEFAULTS: [&str; ACTIONS.len()] = [
+    "Ctrl+Super+4",
+    "Ctrl+Super+O",
+    "Ctrl+Super+V",
+    "Ctrl+Super+3",
+    "Ctrl+Super+5",
+    "Ctrl+Super+H",
+];
 type Labels = [String; ACTIONS.len()];
 
 fn load_labels(data: &[u8]) -> Labels {
@@ -41,6 +51,38 @@ fn load_labels(data: &[u8]) -> Labels {
     labels
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn mac_labels(saved: &[u8], legacy: &[u8]) -> Labels {
+    // A new-format file can explicitly select F1/F3 again. Only migrate legacy defaults.
+    if let Ok(labels) = serde_json::from_slice::<Labels>(saved) {
+        return labels;
+    }
+    let mut labels = load_labels(legacy);
+    for (i, next) in MAC_DEFAULTS.iter().enumerate() {
+        if labels[i] == DEFAULTS[i] {
+            let key = next.parse::<HotKey>().expect("valid macOS default");
+            if !labels.iter().any(|s| s.parse::<HotKey>().ok() == Some(key)) {
+                labels[i] = next.to_string();
+            }
+        }
+    }
+    labels
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn mac_label(binding: &str) -> String {
+    binding
+        .split('+')
+        .map(|part| match part {
+            "Ctrl" | "Control" => "⌃",
+            "Alt" | "Option" => "⌥",
+            "Shift" => "⇧",
+            "Super" | "Command" | "Cmd" => "⌘",
+            other => other,
+        })
+        .collect()
+}
+
 pub struct Keys {
     manager: GlobalHotKeyManager,
     path: PathBuf,
@@ -50,7 +92,15 @@ pub struct Keys {
 impl Keys {
     pub fn new(dir: PathBuf) -> Result<Self> {
         let path = dir.join("keys.json");
-        let labels = load_labels(&fs::read(&path).unwrap_or_default());
+        let saved = fs::read(&path).unwrap_or_default();
+        #[cfg(not(target_os = "macos"))]
+        let labels = load_labels(&saved);
+        #[cfg(target_os = "macos")]
+        let (path, labels) = {
+            let mac = dir.join("keys-macos.json");
+            let labels = mac_labels(&fs::read(&mac).unwrap_or_default(), &saved);
+            (mac, labels)
+        };
         let manager = GlobalHotKeyManager::new()?;
         let live = labels.clone().map(|s| {
             let k = s.parse::<HotKey>().ok()?;
@@ -93,11 +143,17 @@ impl Keys {
         } else {
             ""
         };
-        format!("{}{suffix}", self.labels[i])
+        #[cfg(target_os = "macos")]
+        let label = mac_label(&self.labels[i]);
+        #[cfg(not(target_os = "macos"))]
+        let label = &self.labels[i];
+        format!("{label}{suffix}")
     }
     pub fn update(&mut self, i: usize, label: &str) -> Result<()> {
         ensure!(i < ACTIONS.len(), "快捷键不存在");
         let key = label.parse::<HotKey>()?;
+        #[cfg(target_os = "macos")]
+        ensure!(key != "Super+Q".parse::<HotKey>()?, "⌘Q 已用于退出 RongPin");
         ensure!(
             label.contains('+')
                 || label
@@ -109,7 +165,14 @@ impl Keys {
         if self.live[i] == Some(key) {
             return Ok(());
         }
-        ensure!(!self.live.contains(&Some(key)), "该快捷键已用于其他功能");
+        ensure!(
+            !self
+                .labels
+                .iter()
+                .enumerate()
+                .any(|(j, s)| j != i && s.parse::<HotKey>().ok() == Some(key)),
+            "该快捷键已用于其他功能"
+        );
         ensure!(
             self.manager.register(key).is_ok(),
             "快捷键已被占用，请换一个组合"
@@ -151,6 +214,51 @@ mod tests {
         for label in labels {
             assert!(ids.insert(label.parse::<HotKey>().unwrap().id()));
         }
+    }
+
+    #[test]
+    fn mac_shortcuts_are_distinct_and_leave_system_capture_keys_free() {
+        let labels = mac_labels(b"", b"");
+        assert_eq!(labels, MAC_DEFAULTS);
+        let mut ids = std::collections::HashSet::new();
+        for label in &labels {
+            assert!(ids.insert(label.parse::<HotKey>().unwrap().id()));
+        }
+        for label in [
+            "F1",
+            "F3",
+            "Shift+Super+3",
+            "Shift+Super+4",
+            "Shift+Super+5",
+            "Super+Q",
+        ] {
+            assert!(!ids.contains(&label.parse::<HotKey>().unwrap().id()));
+        }
+        assert_eq!(
+            labels.map(|s| mac_label(&s)),
+            ["⌃⌘4", "⌃⌘O", "⌃⌘V", "⌃⌘3", "⌃⌘5", "⌃⌘H"]
+        );
+    }
+
+    #[test]
+    fn mac_migration_preserves_user_keys_and_avoids_collisions() {
+        let old = br#"["F1","Ctrl+Alt+O","F3","Ctrl+Alt+F","Ctrl+F1","Shift+F3"]"#;
+        assert_eq!(mac_labels(b"", old), MAC_DEFAULTS);
+        // Explicitly selecting the old defaults must survive restarts.
+        assert_eq!(mac_labels(old, b""), DEFAULTS);
+        let custom = br#"["F1","Super+Ctrl+4","F8","Ctrl+Alt+F","Ctrl+F1"]"#;
+        assert_eq!(
+            mac_labels(b"", custom),
+            [
+                "F1",
+                "Super+Ctrl+4",
+                "F8",
+                "Ctrl+Super+3",
+                "Ctrl+Super+5",
+                "Ctrl+Super+H"
+            ]
+        );
+        assert_eq!(mac_label("Alt+Shift+Super+S"), "⌥⇧⌘S");
     }
 
     #[test]

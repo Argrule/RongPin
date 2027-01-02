@@ -37,7 +37,10 @@ if [[ -s $changes ]]; then
   printf '\n## 安装与使用\n\n' >> notes.md
 fi
 cat >> notes.md <<'EOF'
-按 **F1** 框选截图，再按 **Ctrl + T** 贴到屏幕上。直接拖选贴图中的文字，按 **Ctrl + C** 复制。所有安装包均内置 PaddleOCR 模型和 ONNX Runtime，支持离线识别。
+框选截图后贴到屏幕上，拖选贴图中的文字即可复制。所有安装包均内置 PaddleOCR 模型和 ONNX Runtime，支持离线识别。
+
+- Windows / Linux　**F1** 截图，**Ctrl+T** 贴图，**Ctrl+C** 复制。
+- macOS　**Control+Command+4** 截图，**⌘T** 贴图，**⌘C** 复制。
 
 | 系统 | 选择文件 | 使用方法 |
 | --- | --- | --- |

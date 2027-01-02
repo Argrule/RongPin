@@ -411,6 +411,14 @@ impl Editor {
         )
     }
 
+    fn history_key(&mut self, k: KeyCode, shift: bool) {
+        if !cfg!(target_os = "macos") && k == KeyCode::KeyZ && shift {
+            self.marks = Marks::default();
+        } else {
+            self.marks.undo(k == KeyCode::KeyY || shift);
+        }
+    }
+
     fn key(
         &mut self,
         k: KeyCode,
@@ -421,6 +429,10 @@ impl Editor {
     ) -> Result<&'static str> {
         use KeyCode::*;
         let (ctrl, shift) = (ptr.ctrl(), ptr.shift());
+        #[cfg(target_os = "macos")]
+        if k == KeyW && ptr.mods.super_key() {
+            return Ok("close");
+        }
         if k == Escape {
             return Ok(self.cancel());
         }
@@ -528,12 +540,13 @@ impl Editor {
                 }
                 ""
             }
-            KeyZ if ctrl && shift => {
+            #[cfg(target_os = "macos")]
+            Backspace if ptr.mods.super_key() && ptr.alt() => {
                 self.marks = Marks::default();
                 ""
             }
             KeyZ | KeyY if ctrl => {
-                self.marks.undo(k == KeyY);
+                self.history_key(k, shift);
                 ""
             }
             KeyT | KeyP if ctrl == (k == KeyT) => "pin",
@@ -704,6 +717,26 @@ mod tests {
         e.marks.undo(true);
         assert_eq!(e.export().unwrap().0, original);
     }
+    #[test]
+    fn annotation_history_shortcuts() {
+        let mut e = sample_editor();
+        e.marks.push(Mark {
+            tool: "box",
+            color: HOT,
+            size: 3.,
+            points: vec![P(2., 3.), P(9., 8.)],
+            text: String::new(),
+        });
+        e.history_key(KeyCode::KeyZ, false);
+        assert!(e.marks.list.is_empty());
+        e.history_key(KeyCode::KeyY, false);
+        assert_eq!(e.marks.list.len(), 1);
+        #[cfg(target_os = "macos")]
+        e.history_key(KeyCode::KeyZ, false);
+        e.history_key(KeyCode::KeyZ, true);
+        assert_eq!(e.marks.list.len(), usize::from(cfg!(target_os = "macos")));
+    }
+
     #[test]
     fn rendering_and_toolbar() {
         let mut e = sample_editor();

@@ -407,8 +407,11 @@ impl Pin {
     }
     fn menu(&mut self) -> Result<()> {
         let menu = Menu::new();
-        let item =
-            |id: &str, title: &str| MenuItem::with_id(format!("pin:{id}"), title, true, None);
+        let item = |id: &str, title: &str| {
+            #[cfg(target_os = "macos")]
+            let title = title.replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl+", "⌘");
+            MenuItem::with_id(format!("pin:{id}"), title, true, None)
+        };
         if self.selection.range.is_some() {
             menu.append(&item("copyText", "复制选中文字    Ctrl+C"))?
         }
@@ -449,7 +452,14 @@ impl Pin {
             ),
             ("top", if self.top { "取消置顶" } else { "置顶" }),
             ("through", "鼠标穿透"),
-            ("close", "关闭    Esc"),
+            (
+                "close",
+                if cfg!(target_os = "macos") {
+                    "关闭    ⌘W"
+                } else {
+                    "关闭    Esc"
+                },
+            ),
         ] {
             menu.append(&item(id, label))?
         }
