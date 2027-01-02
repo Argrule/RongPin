@@ -9,7 +9,12 @@ volume="$work/volume"
 app="$volume/RongPin.app"
 contents="$app/Contents"
 resources="$contents/Resources"
-dmg="$PWD/target/RongPin-$version-macos-universal.dmg"
+case "$(uname -m)" in
+  arm64) arch=arm64 ;;
+  x86_64) arch=x64 ;;
+  *) echo "Unsupported Mac CPU" >&2; exit 1 ;;
+esac
+dmg="$PWD/target/RongPin-$version-macos-$arch.dmg"
 mkdir -p "$contents/MacOS" "$contents/Frameworks" "$resources/assets"
 ln -s /Applications "$volume/Applications"
 cp README.md "$resources/"
@@ -17,19 +22,10 @@ cp assets/banner.svg assets/features.svg assets/workflow.svg "$resources/assets/
 cp -R licenses "$resources/"
 cp target/mac-notices/* "$resources/licenses/"
 
-for arch in x64 arm64; do
-  file="runtime/macos-$arch/libonnxruntime.dylib"
-  if [[ "$arch" == x64 ]]; then
-    cmp "$file" "target/release/$file"
-  else
-    cmp "$file" "target/aarch64-apple-darwin/release/$file"
-  fi
-done
-lipo -create target/release/RongPin target/aarch64-apple-darwin/release/RongPin \
-  -output "$contents/MacOS/RongPin"
-chmod 755 "$contents/MacOS/RongPin"
-lipo -create runtime/macos-{x64,arm64}/libonnxruntime.dylib \
-  -output "$contents/Frameworks/libonnxruntime.dylib"
+runtime="runtime/macos-$arch/libonnxruntime.dylib"
+cmp "$runtime" "target/release/$runtime"
+install -m 755 target/release/RongPin "$contents/MacOS/RongPin"
+cp "$runtime" "$contents/Frameworks/libonnxruntime.dylib"
 
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -46,7 +42,6 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
-  <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
@@ -62,7 +57,7 @@ for n in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$resources/RongPin.icns"
 
-# Ad-hoc signatures keep the merged ARM64 code valid; no developer identity is used.
+# Sign the embedded runtime before the application bundle.
 codesign --force --sign - --timestamp=none "$contents/Frameworks/libonnxruntime.dylib"
 codesign --force --sign - --timestamp=none "$app"
 hdiutil create -volname RongPin -srcfolder "$volume" -format UDZO -fs HFS+ -ov "$dmg"
@@ -100,7 +95,12 @@ hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
 trap 'cleanup_test_dmg "$?"' EXIT
 mounted="$mount/RongPin.app"
 codesign --verify --deep --strict --all-architectures --verbose=2 "$mounted"
-lipo "$mounted/Contents/MacOS/RongPin" -verify_arch x86_64 arm64
-lipo "$mounted/Contents/Frameworks/libonnxruntime.dylib" -verify_arch x86_64 arm64
+for binary in "$mounted/Contents/MacOS/RongPin" "$mounted/Contents/Frameworks/libonnxruntime.dylib"; do
+  [[ $(lipo -archs "$binary") == "$(uname -m)" ]] || { echo "Wrong architecture: $binary" >&2; exit 1; }
+done
 (cd "$work" && "$mounted/Contents/MacOS/RongPin" --check-ocr)
+python3 - "$mounted/Contents/MacOS/RongPin" <<'PYTHON'
+import subprocess, sys
+subprocess.run([sys.argv[1], "--check-macos-ui"], check=True, timeout=40)
+PYTHON
 shasum -a 256 "$dmg"

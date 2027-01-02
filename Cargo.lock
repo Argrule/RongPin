@@ -2080,6 +2080,8 @@ dependencies = [
  "global-hotkey",
  "gtk",
  "image 0.25.8",
+ "objc2",
+ "objc2-app-kit",
  "rfd",
  "rongpin-ocr",
  "screenshots",

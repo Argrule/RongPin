@@ -26,7 +26,8 @@ cd dist
 files=(
   "RongPin-$version-windows-x64-setup.exe"
   "RongPin-$version-windows-x64.zip"
-  "RongPin-$version-macos-universal.dmg"
+  "RongPin-$version-macos-arm64.dmg"
+  "RongPin-$version-macos-x64.dmg"
   "RongPin-$version-linux-amd64.deb"
 )
 for file in "${files[@]}"; do
@@ -47,8 +48,11 @@ cat >> notes.md <<'EOF'
 | --- | --- | --- |
 | Windows x64 | `-setup.exe` | 退出旧版后安装，从开始菜单启动 |
 | Windows x64 便携版 | `-windows-x64.zip` | 完整解压，运行 RongPin.exe |
-| macOS 13+，Intel 和 Apple Silicon | `.dmg` | 拖入“应用程序”，按提示授予屏幕录制权限 |
+| macOS 13+，Apple Silicon（M 系列） | `-macos-arm64.dmg` | 拖入“应用程序”，按提示授予屏幕录制权限 |
+| macOS 13+，Intel | `-macos-x64.dmg` | 拖入“应用程序”，按提示授予屏幕录制权限 |
 | Ubuntu 24.04 x64 | `.deb` | 使用 apt 安装，建议使用支持托盘的 X11 桌面 |
+
+Mac 用户可在苹果菜单的“关于本机”查看芯片。单击顶部菜单栏的 RongPin 可截图或退出，也可点 Dock 图标后按 ⌘Q 退出。
 
 目前仅保证 Windows x64 上的功能和使用体验。macOS 版使用临时签名，未经 Apple 公证，首次启动可能受限。Linux 安装时可能需要联网补齐系统依赖。
 

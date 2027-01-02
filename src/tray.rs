@@ -15,6 +15,8 @@ pub const LABELS: [&str; crate::keys::ACTIONS.len()] = [
 pub const DELAYS: [u64; 4] = [0, 3, 5, 10];
 pub struct Tray {
     _icon: TrayIcon,
+    #[cfg(target_os = "macos")]
+    _app_menu: Menu,
     actions: Vec<MenuItem>,
     keys: Vec<MenuItem>,
     times: Vec<CheckMenuItem>,
@@ -73,7 +75,26 @@ impl Tray {
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&shortcuts)?;
         menu.append(&delays)?;
-        menu.append(&MenuItem::with_id("quit", "退出 RongPin", true, None))?;
+        let quit = MenuItem::with_id("quit", "退出 RongPin", true, None);
+        #[cfg(target_os = "macos")]
+        let app_menu = {
+            use tray_icon::menu::accelerator::{Accelerator, Code, CMD_OR_CTRL};
+            // The application menu remains accessible from the Dock even if
+            // macOS hides the status item on a crowded menu bar.
+            let bar = Menu::new();
+            let app = Submenu::new("RongPin", true);
+            for item in &actions {
+                app.append(item)?;
+            }
+            app.append(&shortcuts)?;
+            app.append(&PredefinedMenuItem::separator())?;
+            quit.set_accelerator(Some(Accelerator::new(Some(CMD_OR_CTRL), Code::KeyQ)))?;
+            app.append(&quit)?;
+            bar.append(&app)?;
+            bar.init_for_nsapp();
+            bar
+        };
+        menu.append(&quit)?;
         let p = proxy.clone();
         MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
             let _ = p.send_event(action(e.id.as_ref()));
@@ -87,6 +108,7 @@ impl Tray {
             } = e
             {
                 let cmd = match button {
+                    #[cfg(not(target_os = "macos"))]
                     MouseButton::Left => "capture",
                     MouseButton::Middle => "clipPin",
                     _ => return,
@@ -96,14 +118,22 @@ impl Tray {
         }));
         let img = crate::icon();
         let (w, h) = img.dimensions();
-        let icon = TrayIconBuilder::new()
+        let builder = TrayIconBuilder::new()
             .with_icon(tray_icon::Icon::from_rgba(img.into_raw(), w, h)?)
+            .with_menu(Box::new(menu));
+        #[cfg(target_os = "macos")]
+        let builder = builder
+            .with_title("RongPin")
+            .with_tooltip("RongPin · 点击打开截图、贴图和退出菜单")
+            .with_menu_on_left_click(true);
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder
             .with_tooltip("RongPin · 左键截图，中键贴图，右键设置")
-            .with_menu_on_left_click(false)
-            .with_menu(Box::new(menu))
-            .build()?;
+            .with_menu_on_left_click(false);
         let tray = Self {
-            _icon: icon,
+            _icon: builder.build()?,
+            #[cfg(target_os = "macos")]
+            _app_menu: app_menu,
             actions,
             keys: items,
             times,
@@ -112,6 +142,41 @@ impl Tray {
         };
         tray.refresh(keys);
         Ok(tray)
+    }
+    // Exercise AppKit and the real menu handler in the mounted app, without
+    // requiring accessibility permissions or taking a screenshot on CI.
+    #[cfg(target_os = "macos")]
+    pub fn check_macos_ui(&self) -> Result<()> {
+        use anyhow::{ensure, Context};
+        use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSMenu};
+        let mtm = objc2::MainThreadMarker::new().context("Expected the main thread")?;
+        let app = NSApplication::sharedApplication(mtm);
+        ensure!(
+            app.activationPolicy() == NSApplicationActivationPolicy::Regular,
+            "Dock is disabled"
+        );
+        let status = self._icon.ns_status_item().context("No status item")?;
+        ensure!(status.isVisible(), "Status item hidden");
+        let status_menu = status.menu(mtm).context("No status menu")?;
+        let has_quit = |menu: &NSMenu| {
+            (0..menu.numberOfItems()).find(|&i| {
+                menu.itemAtIndex(i)
+                    .is_some_and(|item| item.title().to_string() == "退出 RongPin")
+            })
+        };
+        has_quit(&status_menu).context("Missing status bar quit command")?;
+        let bar = app.mainMenu().context("No application menu")?;
+        let menu = bar
+            .itemAtIndex(0)
+            .and_then(|item| item.submenu())
+            .context("Missing RongPin menu")?;
+        let index = has_quit(&menu).context("Missing application quit command")?;
+        ensure!(
+            menu.itemAtIndex(index).unwrap().keyEquivalent().to_string() == "q",
+            "Missing quit shortcut"
+        );
+        menu.performActionForItemAtIndex(index);
+        Ok(())
     }
     pub fn refresh(&self, keys: &Keys) {
         for (i, label) in LABELS.iter().enumerate() {

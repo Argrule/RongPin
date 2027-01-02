@@ -771,23 +771,7 @@ fn pin_size(w: u32, h: u32, s: f64) -> (u32, u32) {
     )
 }
 
-fn run() -> Result<()> {
-    #[cfg(windows)]
-    unsafe {
-        if FindWindowW(None, w!("RongPin · 捕获")).is_ok() {
-            return Ok(());
-        }
-    }
-    let ev = EventLoopBuilder::<Msg>::with_user_event().build();
-    #[cfg(target_os = "macos")]
-    let ev = {
-        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
-        let mut ev = ev;
-        ev.set_activation_policy(ActivationPolicy::Accessory);
-        ev
-    };
-
-    let proxy = ev.create_proxy();
+fn new_app(target: &Target, proxy: Proxy) -> Result<App> {
     #[cfg(windows)]
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("缺少本地数据目录")?)
         .join("RongPin");
@@ -802,8 +786,8 @@ fn run() -> Result<()> {
             let _ = p.send_event(Msg::Hotkey(e.id));
         }
     }));
-    let view = View::new(&ev, false)?;
-    let mut app = App {
+    let view = View::new(target, false)?;
+    let app = App {
         view,
 
         tray: tray::Tray::new(&proxy, &keys)?,
@@ -831,10 +815,58 @@ fn run() -> Result<()> {
         app.retry_later()
     }
     #[cfg(feature = "pin-demo")]
-    app.file(Arc::new(
-        image::load_from_memory(include_bytes!("../tests/ocr.png"))?.into_rgba8(),
-    ))?;
+    let app = {
+        let mut app = app;
+        app.file(Arc::new(
+            image::load_from_memory(include_bytes!("../tests/ocr.png"))?.into_rgba8(),
+        ))?;
+        app
+    };
+    Ok(app)
+}
+
+fn run() -> Result<()> {
+    #[cfg(windows)]
+    unsafe {
+        if FindWindowW(None, w!("RongPin · 捕获")).is_ok() {
+            return Ok(());
+        }
+    }
+    let ev = EventLoopBuilder::<Msg>::with_user_event().build();
+    let proxy = ev.create_proxy();
+    #[cfg(not(target_os = "macos"))]
+    let mut app = new_app(&ev, proxy)?;
+    #[cfg(target_os = "macos")]
+    let mut state = None;
+    #[cfg(target_os = "macos")]
+    let check_ui =
+        std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-macos-ui"));
     ev.run(move |event, target, flow| {
+        // AppKit must finish launching before we install the status item.
+        #[cfg(target_os = "macos")]
+        if matches!(event, Event::NewEvents(tao::event::StartCause::Init)) {
+            match new_app(target, proxy.clone()).and_then(|app| {
+                if check_ui {
+                    app.tray.check_macos_ui()?;
+                }
+                Ok(app)
+            }) {
+                Ok(app) => state = Some(app),
+                Err(e) => {
+                    if check_ui {
+                        eprintln!("{e:#}");
+                    } else {
+                        startup_error(e);
+                    }
+                    *flow = ControlFlow::ExitWithCode(1);
+                    return;
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        let Some(app) = state.as_mut() else {
+            return;
+        };
         if let Err(e) = app.event(event, target, flow) {
             if let Some(ed) = app.editor.as_mut() {
                 ed.tip = format!("{e:#}");
@@ -850,6 +882,13 @@ fn run() -> Result<()> {
         app.timers(flow)
     })
 }
+fn startup_error(e: anyhow::Error) {
+    rfd::MessageDialog::new()
+        .set_title("RongPin 启动失败")
+        .set_description(format!("{e:#}"))
+        .show();
+}
+
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-ocr")) {
         if let Err(e) = ocr::check_installation() {
@@ -859,9 +898,6 @@ fn main() {
         return;
     }
     if let Err(e) = run() {
-        rfd::MessageDialog::new()
-            .set_title("RongPin 启动失败")
-            .set_description(format!("{e:#}"))
-            .show();
+        startup_error(e);
     }
 }
